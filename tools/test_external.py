@@ -75,4 +75,4 @@ if __name__=='__main__':
             assert left==right,(seed,other)
             counts[other,left[0]]+=1
     print(counts)
-    assert not any(k[1]=='failed' for k in counts)
+    assert counts and all(k[1] in ('target','within_tolerance') for k in counts), counts
