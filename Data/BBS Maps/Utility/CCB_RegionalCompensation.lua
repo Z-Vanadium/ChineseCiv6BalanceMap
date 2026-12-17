@@ -475,14 +475,53 @@ local function enrich(ctx, player)
     while player.edits < player.budget do
         local measured = C.Measure(player)
         if deficit(measured, 0) < EPSILON then return end
+        local belowFloor = deficit(measured, R.Tolerance) > EPSILON
+        local function needsZone(z)
+            local m, t = measured[z], target(z)
+            local margin = belowFloor and R.Tolerance or 0
+            return m.food + EPSILON < t.food - margin or m.prod + EPSILON < t.prod - margin
+        end
 
         local changed = false
         local offset = randomStart(player.plots, "CCB compensation plot")
+        -- When one yield per edit cannot cover the targets, spend scarce edits
+        -- on deficient zones first. Reuse all binding and rollback checks.
+        local need = 0
+        for z, m in ipairs(measured) do
+            for _, yield in ipairs(YIELDS) do
+                need = need + math.ceil(math.max(0, target(z)[yield] - m[yield] - EPSILON) * m.count)
+            end
+        end
+        if need > player.budget - player.edits then
+            for z, m in ipairs(measured) do
+                local food = target(z).food - R.Tolerance - m.food
+                local prod = target(z).prod - R.Tolerance - m.prod
+                if food > EPSILON or prod > EPSILON then
+                    for i = 1, #player.plots do
+                        local p = player.plots[(i + offset - 1) % #player.plots + 1]
+                        if (distance(player.start, p) <= 3 and 1 or 2) == z and mutable(ctx,p)
+                            and p:GetFeatureType() == -1 and p:GetResourceType() == -1 then
+                            local name = typeName("Terrains", p:GetTerrainType())
+                            if name == "TERRAIN_DESERT" or name == "TERRAIN_SNOW"
+                                or name == "TERRAIN_TUNDRA" or name == "TERRAIN_DESERT_HILLS"
+                                or name == "TERRAIN_SNOW_HILLS" then
+                                local form = food > prod and "TERRAIN_GRASS_HILLS" or "TERRAIN_PLAINS_HILLS"
+                                if attempt(ctx, player, p, {terrain=index("Terrains",form),cost=1}) then
+                                    changed = true; break
+                                end
+                            end
+                        end
+                    end
+                end
+                if changed then break end
+            end
+        end
         for i = 1, #player.plots do
+            if changed then break end
             local p = player.plots[(i + offset - 1) % #player.plots + 1]
             local z = distance(player.start, p) <= 3 and 1 or 2
             local t, m = target(z), measured[z]
-            if mutable(ctx, p) and (m.food + EPSILON < t.food or m.prod + EPSILON < t.prod) then
+            if mutable(ctx, p) and needsZone(z) then
                 local options = {}
                 for _, group in ipairs({ FOOD_RESOURCES, PROD_RESOURCES }) do
                     for _, name in ipairs(group) do
@@ -519,7 +558,7 @@ local function enrich(ctx, player)
             for i = 1, #player.plots do
                 local p = player.plots[(i + offset - 1) % #player.plots + 1]
                 local z = distance(player.start, p) <= 3 and 1 or 2
-                if measured[z].food + EPSILON < target(z).food and p:GetFeatureType() == -1 and
+                if needsZone(z) and measured[z].food + EPSILON < target(z).food and p:GetFeatureType() == -1 and
                     TerrainBuilder.CanHaveFeature(p, jungle) and
                     attempt(ctx, player, p, { feature = jungle, resource = banana, cost = 2 }) then
                     changed = true; break
@@ -531,7 +570,7 @@ local function enrich(ctx, player)
             for i = 1, #player.plots do
                 local p = player.plots[(i + offset - 1) % #player.plots + 1]
                 local z = distance(player.start, p) <= 3 and 1 or 2
-                if measured[z].prod + EPSILON < target(z).prod and mutable(ctx, p)
+                if needsZone(z) and measured[z].prod + EPSILON < target(z).prod and mutable(ctx, p)
                     and not p:IsWater() and not p:IsImpassable()
                     and (p:GetFeatureType() == -1
                         or p:GetFeatureType() == forest or p:GetFeatureType() == jungle) then
@@ -547,7 +586,7 @@ local function enrich(ctx, player)
             local nearbyOffset = randomStart(player.nearby, "CCB terrain fallback")
             for i = 1, #player.nearby do
                 local p = player.nearby[(i + nearbyOffset - 1) % #player.nearby + 1]
-                if convertible(p) and mutable(ctx, p) then
+                if convertible(p) and mutable(ctx, p) and needsZone(distance(player.start, p) <= 3 and 1 or 2) then
                     for _, name in ipairs(LAND_FORMS) do
                         local terrain = index("Terrains", name)
                         if attempt(ctx, player, p, { terrain = terrain, cost = 1 }) or

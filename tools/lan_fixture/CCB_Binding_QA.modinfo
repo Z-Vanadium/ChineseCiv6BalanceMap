@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Mod id="bbb41843-ef82-463f-81cd-5209e4fb40a1" version="1">
+  <Properties><Name>CCB Binding QA (local only)</Name><Description>Temporary test profiles</Description><Authors>Jianbao</Authors></Properties>
+  <Dependencies><Mod id="45bd7c77-20d1-4e96-9c89-5dbb22835c43" title="CCB Map Dev"/></Dependencies>
+  <InGameActions>
+    <UpdateDatabase id="CCB_Binding_QA">
+      <Properties><LoadOrder>20000001</LoadOrder></Properties>
+      <File>Profiles.sql</File>
+    </UpdateDatabase>
+  </InGameActions>
+  <Files><File>Profiles.sql</File></Files>
+</Mod>
