@@ -106,6 +106,8 @@ function GenerateMap()
 		BBS_temp = false;
 		terrainTypes = GenerateTerrainTypes(plotTypes, g_iW, g_iH, g_iFlags, true, temperature);
 	end
+	include "CCB_ClimateBuffer"
+	CCB_ClimateBuffer.Apply(terrainTypes, g_iW, g_iH)
 	ApplyBaseTerrain(plotTypes, terrainTypes, g_iW, g_iH);
 	
 	-- -- optimize terrain to limit desert

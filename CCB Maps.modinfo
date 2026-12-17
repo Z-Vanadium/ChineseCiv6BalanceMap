@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- <Mod id="8af4fe8e-5406-7d72-d9d6-a8f5d1b66e10" version="1200"> -->
-<Mod id="8af4fe8e-5406-7d72-0000-a8f5d1b66e10" version="1200">
+<Mod id="45bd7c77-20d1-4e96-9c89-5dbb22835c43" version="1">
+<!-- <Mod id="8af4fe8e-5406-7d72-0000-a8f5d1b66e10" version="1200"> -->
     <Properties>
-        <Name>CCB 地图 WIP</Name>
-        <Version>1200</Version>
+        <Name>CCB 地图 · 领袖富饶开发原型</Name>
+        <Version>1</Version>
         <Description>LOC_BBM_DESCRIPTION</Description>
         <Created>1</Created>
         <Teaser>中国信息时代特色地图模组，取代BBM。</Teaser>
-        <Authors>github.com/Z-Vanadium/ChineseCiv6BalanceMap</Authors>
+        <Authors>@Bilibili我叫煎包</Authors>
         <SpecialThanks>BBM 制作组</SpecialThanks>
         <CompatibleVersions>1.2,2.0</CompatibleVersions>
     </Properties>
@@ -155,9 +155,26 @@
         <UpdateIcons id="BBS_ICONS">
             <File>sql/bbs_icons_wonders.sql</File>
         </UpdateIcons>
+        <UpdateDatabase id="CCB_LOBBY_REGISTRATION"><File>Configuration/CCB_LobbyOrder.sql</File></UpdateDatabase>
+        <ImportFiles id="CCB_LOBBY_UI">
+            <Properties><LoadOrder>19999999</LoadOrder></Properties>
+            <File>UI/FrontEnd.lua</File><File>UI/CCB_LobbyOrder.lua</File><File>UI/CCB_LobbyOrder.xml</File>
+            <File>UI/CCB_SlotOrder.lua</File>
+        </ImportFiles>
     </FrontEndActions>
 
     <InGameActions>
+        <ImportFiles id="CCB_MapRetryFiles">
+            <File>UI/CCB_MapRetry.lua</File>
+            <File>UI/CCB_MapRetry.xml</File>
+        </ImportFiles>
+        <AddUserInterfaces id="CCB_MapRetry">
+            <Properties><Context>InGame</Context></Properties>
+            <File>UI/CCB_MapRetry.xml</File>
+        </AddUserInterfaces>
+        <UpdateDatabase id="CCB_StartProfilesSchema">
+            <File>Gameplay/CCB_StartProfiles.sql</File>
+        </UpdateDatabase>
         <UpdateIcons id="BBS_ICONS">
             <File>sql/bbs_icons_wonders.sql</File>
         </UpdateIcons>
@@ -206,10 +223,13 @@
             <File>Data/BBS Maps/Utility/DW_TerrainGenerator.lua</File>
             <File>Data/BBS Maps/Utility/BBS_TerrainGenerator.lua</File>
             <File>Data/BBS Maps/Utility/BBS_ResourceGenerator.lua</File>
-            <File>Data/BBS Maps/Utility/BBS_Balance.lua</File>
             <File>Data/BBS Maps/Utility/BBM_MapUtils.lua</File>
             <File>Data/BBS Maps/Utility/BBM_SpawnBalancing.lua</File>
             <File>Data/BBS Maps/Utility/BBM_CivilizationAssign.lua</File>
+            <File>Data/BBS Maps/Utility/CCB_StartRules.lua</File>
+        <File>UI/CCB_SlotOrder.lua</File>
+            <File>Data/BBS Maps/Utility/CCB_RegionalCompensation.lua</File>
+            <File>Data/BBS Maps/Utility/CCB_ClimateBuffer.lua</File>
         </ImportFiles>
 
         <UpdateDatabase id="BBS_Global_Parameters">
@@ -349,16 +369,16 @@
         </AddUserInterfaces>
 
 
-        <AddGameplayScripts id="D">
-            <File>Data/BBS_D.lua</File>
-        </AddGameplayScripts>
     </InGameActions>
 
 
     <Files>
+        <File>UI/CCB_MapRetry.lua</File>
+        <File>UI/CCB_MapRetry.xml</File>
+        <File>UI/FrontEnd.lua</File><File>UI/CCB_LobbyOrder.lua</File><File>UI/CCB_LobbyOrder.xml</File>
+        <File>Configuration/CCB_LobbyOrder.sql</File>
         <File>UI/BBM_UI.lua</File>
         <File>UI/BBM_UI.xml</File>
-        <File>Data/BBS_D.lua</File>
         <File>Data/BBS Maps/continents.lua</File>
         <File>Data/BBS Maps/continents_islands.lua</File>
         <File>Data/BBS Maps/fractal.lua</File>
@@ -391,10 +411,13 @@
         <File>Data/BBS Maps/Utility/DW_TerrainGenerator.lua</File>
         <File>Data/BBS Maps/Utility/BBS_TerrainGenerator.lua</File>
         <File>Data/BBS Maps/Utility/BBS_ResourceGenerator.lua</File>
-        <File>Data/BBS Maps/Utility/BBS_Balance.lua</File>
         <File>Data/BBS Maps/Utility/BBM_MapUtils.lua</File>
         <File>Data/BBS Maps/Utility/BBM_SpawnBalancing.lua</File>
         <File>Data/BBS Maps/Utility/BBM_CivilizationAssign.lua</File>
+        <File>Data/BBS Maps/Utility/CCB_StartRules.lua</File>
+        <File>UI/CCB_SlotOrder.lua</File>
+        <File>Data/BBS Maps/Utility/CCB_RegionalCompensation.lua</File>
+        <File>Data/BBS Maps/Utility/CCB_ClimateBuffer.lua</File>
         <File>Data/BBS Maps/PerfectWorld6.lua</File>
         <File>Data/BBS Maps/DWArchipelago.lua</File>
         <File>Data/BBS Maps/DWContinents.lua</File>
@@ -420,6 +443,7 @@
         <File>Lang/spanish.xml</File>
         <File>Gameplay/GamePlay.xml</File>
         <File>Gameplay/GamePlayXP2.xml</File>
+        <File>Gameplay/CCB_StartProfiles.sql</File>
 
         <File>sql/bbs_less_wonders.sql</File>
         <File>sql/bbs_more_wonders.sql</File>

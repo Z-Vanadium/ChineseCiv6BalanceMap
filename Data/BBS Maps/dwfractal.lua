@@ -59,6 +59,8 @@ function GenerateMap()
 	
 	plotTypes = GeneratePlotTypes(world_age);
 	terrainTypes = GenerateTerrainTypes(plotTypes, g_iW, g_iH, g_iFlags, false, temperature);
+	include "CCB_ClimateBuffer"
+	CCB_ClimateBuffer.Apply(terrainTypes, g_iW, g_iH)
 	ApplyBaseTerrain(plotTypes, terrainTypes, g_iW, g_iH);
 
 	AreaBuilder.Recalculate();

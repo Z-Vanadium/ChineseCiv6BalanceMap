@@ -2,6 +2,7 @@
 -- CivilizationAssignSpawn
 ---------------------------------------
 
+include "CCB_StartRules"
 CivilizationAssignSpawn = {}
 
 function CivilizationAssignSpawn.new(player, leader, name, team, index)
@@ -56,7 +57,7 @@ function CivilizationAssignSpawn:GetBiases()
         table.insert(biases, bias);
         self.IsCoastalBias = true;
     end
-    for row in GameInfo.StartBiasResources() do
+    for row in CCB_StartRules.Rows(self, "StartBiasResources") do
         if(row.CivilizationType == self.CivilizationName) then
             local bias = {};
             bias.IsNegative = false;
@@ -67,7 +68,7 @@ function CivilizationAssignSpawn:GetBiases()
             table.insert(biases, bias);
         end
     end
-    for row in GameInfo.StartBiasFeatures() do
+    for row in CCB_StartRules.Rows(self, "StartBiasFeatures") do
         if(row.CivilizationType == self.CivilizationName) then
             local bias = {};
             bias.IsNegative = false;
@@ -84,7 +85,7 @@ function CivilizationAssignSpawn:GetBiases()
             end
         end
     end
-    for row in GameInfo.StartBiasTerrains() do
+    for row in CCB_StartRules.Rows(self, "StartBiasTerrains") do
         if(row.CivilizationType == self.CivilizationName) then
             local bias = {};
             bias.IsNegative = false;
@@ -104,7 +105,7 @@ function CivilizationAssignSpawn:GetBiases()
             end
         end
     end
-    for row in GameInfo.StartBiasRivers() do
+    for row in CCB_StartRules.Rows(self, "StartBiasRivers") do
         if(row.CivilizationType == self.CivilizationName) then
             local bias = {};
             bias.IsNegative = false;
@@ -117,7 +118,7 @@ function CivilizationAssignSpawn:GetBiases()
             self.IsRiverBias = true;
         end
     end
-	for _, row in ipairs(bbs_negative_bias) do
+	for _, row in ipairs(CCB_StartRules.LegacyExtras(self, bbs_negative_bias)) do
         if(row.CivilizationType == self.CivilizationName) then
             local bias = {};
             bias.IsNegative = true;
@@ -142,7 +143,7 @@ function CivilizationAssignSpawn:GetBiases()
 			end	
         end
     end
-	for _, row in ipairs(bbs_custom_bias) do
+	for _, row in ipairs(CCB_StartRules.LegacyExtras(self, bbs_custom_bias)) do
         if(row.CivilizationType == self.CivilizationName) then
             local bias = {};
             bias.IsNegative = false;
@@ -359,17 +360,20 @@ end
 function CivilizationAssignSpawn:GetValidSpawnsInHexList(BBM_HexMap, listHex)
     local validTiles = {}
     local isTerraMap = BBM_HexMap.mapScript == MapScripts.MAP_TERRA;
+    local allowsTundra = CCB_StartRules.HasTerrainFamily(self, "TERRAIN_TUNDRA")
     for _, hex in pairs(listHex) do
         -- In Terra, major civ spawn on the biggest island
         local terraCondition = isTerraMap == false or (isTerraMap and hex.Plot:GetArea():GetID() == BBM_HexMap.BiggestIsland:GetID())
         local RTScondition = self:GetXPlacementCondition(BBM_HexMap, hex);
-        if RTScondition and terraCondition and hex.IsMajorSpawnable and self:ValidWalkableTiles(hex) and self:ValidTundraDensity(hex) then --pre calculation of technical spawns
+        if RTScondition and terraCondition and hex.IsMajorSpawnable and self:ValidWalkableTiles(hex)
+            and (allowsTundra or self:ValidTundraDensity(hex)) then
             if self.IsTundraBias == false and self.IsDesertBias == false and hex:IsNextToOasis() == false then
                 -- If Maya ignore fresh water, it will be placed last because there is too much valid tiles
-                if self.IsCoastalBias and hex.IsCoastal and hex:IsTundraLand() == false then
+                if self.IsCoastalBias and hex.IsCoastal and (allowsTundra or not hex:IsTundraLand()) then
                     -- Fresh water is favored on score calculations
                     table.insert(validTiles, hex);
-                elseif self.IsCoastalBias == false and (hex.IsFreshWater or hex.IsCoastal) and hex:IsTundraLand() == false then
+                elseif self.IsCoastalBias == false and (hex.IsFreshWater or hex.IsCoastal) and
+                    (allowsTundra or not hex:IsTundraLand()) then
                     table.insert(validTiles, hex);
                 end
             elseif self.IsTundraBias and hex:IsTundraLand() and (hex.IsFreshWater or (hex.IsCoastal and self.IsCoastalBias)) then
@@ -569,6 +573,11 @@ function CivilizationAssignSpawn:FindHighestScoreHex()
     end
     -- TODO TRY : if not enough valid bias tile but lots of valid spawn : use these
     if totalSpawnableBias == 0 then
+        local profile = CCB_StartRules.Profile(self.CivilizationLeader, self.CivilizationName)
+        for _, rule in ipairs(profile and profile.conditions or {}) do
+            local _, minimum = CCB_StartRules.Requirement(rule, self.CCBRelaxation or 0)
+            if minimum > 0 then return nil end
+        end
         print("Not enough vald tiles for bias, use default valid spawns")
         useEveryValidTiles = true;
         topCentroids =  {};
@@ -1081,6 +1090,7 @@ end
 
 -- Return a boolean testing bias respect on hex in parameter
 function CivilizationAssignSpawn:IsBiasRespected(hex, hexMap)
+    if not CCB_StartRules.AcceptTerrain(self, hex) then return false end
     -- Biases should be already sorted by tier
     -- TODO : Make custom variable per category for better management ? (isMineResourceBias etc)
     if #self.CivilizationBiases == 0 then
@@ -1158,9 +1168,7 @@ function CivilizationAssignSpawn:IsBiasRespected(hex, hexMap)
                     if i <= 2 and hring.FeatureType == bias.Value then
                         if self.IsJungleBias and bias.Value == g_FEATURE_JUNGLE then
                             countJungle = countJungle + 1;
-                            -- Tier 越小越严格：T1=5, T2=3, T3=2, T4+=1
-                            local jungleThreshold = math.max(1, 6 - bias.Tier * 2);
-                            if countJungle >= jungleThreshold then
+                            if countJungle > 2 then
                                 jungleFound = true;
                                 isOneOfBiasRespected = true;
                             end

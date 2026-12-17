@@ -96,6 +96,8 @@ function GenerateMap()
 		end
 	end
 	
+	include "CCB_ClimateBuffer"
+	CCB_ClimateBuffer.Apply(terrainTypes, g_iW, g_iH)
 	ApplyBaseTerrain(plotTypes, terrainTypes, g_iW, g_iH);
 
 	AreaBuilder.Recalculate();

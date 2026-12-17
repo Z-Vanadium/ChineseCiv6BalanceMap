@@ -15,6 +15,7 @@ include("AssignStartingPlots");
 include "BBM_MapUtils";
 include "BBM_SpawnBalancing";
 include "BBM_CivilizationAssign";
+include "CCB_RegionalCompensation";
 
 local BBS_VERSION = "2.2.0"
 
@@ -39,6 +40,9 @@ end
 
 ------------------------------------------------------------- BBS ----------------------------
 function BBM_AssignStartingPlots.Create(args)
+    Game:SetProperty("CCB_RULES_PROTOTYPE_OK", false)
+    Game:SetProperty("CCB_RULES_STATUS", "failed")
+    Game:SetProperty("CCB_RULES_RETRY_ELIGIBLE", false)
     bbs_game_config = {
         BBM_Team_Spawn = MapConfiguration.GetValue("BBM_Team_Spawn"),
         BBS_MAP_SCRIPT = MapConfiguration.GetValue("MAP_SCRIPT"),
@@ -55,7 +59,8 @@ function BBM_AssignStartingPlots.Create(args)
         BBS_STRATEGIC_RESOURCES = MapConfiguration.GetValue("BBSStratRes"),
         BBS_BASE_RESOURCES = MapConfiguration.GetValue("resources"),
         BBS_START = MapConfiguration.GetValue("start"),
-        BBM_MIN_ATTEMPTS = MapConfiguration.GetValue("BBMMinAttempts"),
+        -- Scripted setup can omit map parameters normally populated by the lobby.
+        BBM_MIN_ATTEMPTS = tonumber((MapConfiguration.GetValue("BBMMinAttempts"))) or 5,
         BBM_MIN_DISTANCE = MapConfiguration.GetValue("BBMMinDistance")
     }
 
@@ -72,6 +77,7 @@ function BBM_AssignStartingPlots.Create(args)
     print("-----------------------")
     print("Starting BBM Placement",  os.date("%c"))
     print("-----------------------")
+    CCB_StartRules.Load();
     -- Get Bias all
     bbs_negative_bias = {}
     bbs_custom_bias = {}
@@ -111,6 +117,9 @@ function BBM_AssignStartingPlots.Create(args)
         local name = PlayerConfigurations[civilisationsIDs[i]]:GetCivilizationTypeName();
         local team = Players[civilisationsIDs[i]]:GetTeam();
         local newCivilization = CivilizationAssignSpawn.new(player, leader, name, team, playerIndex)
+        newCivilization.CCBPlayerID = civilisationsIDs[i];
+        newCivilization.CCBIsSpectator = leader == BBS_LEADER_TYPE_SPECTATOR or
+            PlayerConfigurations[civilisationsIDs[i]]:GetHandicapTypeID() == 2021024770;
         if leader ~= BBS_LEADER_TYPE_SPECTATOR then
             playerIndex = playerIndex + 1;
             BBM_Teams[team] = BBM_Teams[team] or {}
@@ -153,10 +162,32 @@ function BBM_AssignStartingPlots.Create(args)
 
     instance:__InitStartingData()
 
+    local function compensateFiraxisPlacement()
+        CallFiraxisPlacement(args)
+        local closest = nil
+        local starts = {}
+        for _, civ in ipairs(BBM_Civilisations) do
+            local start = civ.Player:GetStartingPlot()
+            civ.StartingHex = start and BBM_HexMap:GetHexInMap(start:GetX(), start:GetY()) or nil
+            if civ.StartingHex and not civ.CCBIsSpectator then
+                for _, other in ipairs(starts) do
+                    local current = Map.GetPlotDistance(start:GetX(), start:GetY(), other:GetX(), other:GetY())
+                    closest = closest and math.min(closest, current) or current
+                end
+                starts[#starts + 1] = start
+            end
+        end
+        Game:SetProperty("BBM_MAJOR_DISTANCE", BBM_HexMap.minimumDistanceMajorToMajorCivs)
+        if closest then Game:SetProperty("BBM_ACTUALMINDIST", closest) end
+        local placementError = closest and closest < BBM_HexMap.minimumDistanceMajorToMajorCivs
+        CCB_RegionalCompensation.Run(BBM_HexMap, BBM_Civilisations,
+            placementError and "fallback_min_distance" or nil)
+    end
+
     if Contains(MapScripts, bbs_game_config.BBS_MAP_SCRIPT) == false then
         print("Map is not supported by BBM ' Firaxis placement will be used");
         Game:SetProperty("BBM_SUPPORTEDMAP", false)
-        CallFiraxisPlacement(args);
+        compensateFiraxisPlacement()
         return instance;
     else
         Game:SetProperty("BBM_SUPPORTEDMAP", true)
@@ -210,92 +241,113 @@ function BBM_AssignStartingPlots.Create(args)
         _Debug(tostring(civ.CivilizationLeader).." - ScoreTotal = "..tostring(civ.TotalMapScore).." -  Valid tiles = "..tostring(civ.TotalValidTiles))
     end
 
-    table.sort(BBM_Civilisations,
-            function(a, b)
-                if a.TotalValidTiles == b.TotalValidTiles then
-                    if a.TotalMapScore == b.TotalMapScore then
-                        return a.RandomPlaceIdOrder < b.RandomPlaceIdOrder;
-                    else
-                        return a.TotalMapScore < b.TotalMapScore
+    local function sortPlacementOrder()
+        table.sort(BBM_Civilisations, function(a, b)
+            if a.TotalValidTiles ~= b.TotalValidTiles then return a.TotalValidTiles < b.TotalValidTiles end
+            if a.TotalMapScore ~= b.TotalMapScore then return a.TotalMapScore < b.TotalMapScore end
+            if a.RandomPlaceIdOrder ~= b.RandomPlaceIdOrder then return a.RandomPlaceIdOrder < b.RandomPlaceIdOrder end
+            return a.CCBPlayerID < b.CCBPlayerID
+        end)
+    end
+    sortPlacementOrder()
+
+    local function choosePlacement()
+        BBM_HexMap.tempMajorSpawns = {}
+        local BBS_AssignTries = 0;
+        local BBS_Success = false;
+        local TriesMajorSpawnableLeft = {};
+        while BBS_Success == false and BBS_AssignTries < bbs_game_config.BBM_MIN_ATTEMPTS do
+            BBS_AssignTries = BBS_AssignTries + 1;
+            -- Place all civs and fill BBM_HexMap.tempMajorSpawns
+            local placementOK = instance:__PlaceMajorCivs(BBM_Civilisations, BBM_HexMap, BBS_AssignTries);
+            -- Determine how many spawnable tiles left
+            local countMajorSpawnableLeft = BBM_HexMap:GetNumberMajorSpawnable(true);
+            TriesMajorSpawnableLeft[BBS_AssignTries] = countMajorSpawnableLeft;
+
+            instance:__ResetMajorsSpawns(BBM_Civilisations, BBM_HexMap);
+            if placementOK == false then
+                --instance:__ResetMajorsSpawns(BBM_Civilisations, BBM_HexMap);
+                BBM_HexMap.tempMajorSpawns[BBS_AssignTries] = {};
+                print("Failed try number "..tostring(BBS_AssignTries))
+            else
+                print("BBS_Success on try "..tostring(BBS_AssignTries),  os.date("%c"))
+            end
+        end
+        local maxMeanScore = 0;
+        local globalMinScore = 0;
+        local maxMeanScoreIndex = 0
+        local globalMajorSpawnableScore = 0;
+        for index = 1, BBS_AssignTries do
+            local list = BBM_HexMap.tempMajorSpawns[index]
+            local majorSpawnableScore = TriesMajorSpawnableLeft[index]
+            local minLocalScore = 9999;
+            local maxLocalScore = 0;
+            local minDiffScore = 0;
+            local meanScore = 0
+            if #list > 0 then
+                local totalScore = 0
+                for _, civscore in pairs(list) do
+                    totalScore = totalScore + civscore.Score;
+                    if civscore.Score < minLocalScore then
+                        minLocalScore = civscore.Score;
                     end
-                else
-                    -- less score = more constraints for bias respect
-                    return a.TotalValidTiles < b.TotalValidTiles
+                    if civscore.Score > maxLocalScore then
+                        maxLocalScore = civscore.Score;
+                    end
                 end
-            end)
 
-    for _, civ in pairs(BBM_Civilisations) do
-        _Debug(tostring(civ.CivilizationLeader).." - ScoreTotal = "..tostring(civ.TotalMapScore).." -  Valid tiles = "..tostring(civ.TotalValidTiles))
-    end
+                _Debug("majorSpawnableScore = ", majorSpawnableScore);
 
-    -- Recursive call 
-    local BBS_AssignTries = 0;
-    local BBS_Success = false;
-    local TriesMajorSpawnableLeft = {};
-    while BBS_Success == false and BBS_AssignTries < bbs_game_config.BBM_MIN_ATTEMPTS do
-        BBS_AssignTries = BBS_AssignTries + 1;
-        -- Place all civs and fill BBM_HexMap.tempMajorSpawns
-        local placementOK = instance:__PlaceMajorCivs(BBM_Civilisations, BBM_HexMap, BBS_AssignTries);
-        -- Determine how many spawnable tiles left
-        local countMajorSpawnableLeft = BBM_HexMap:GetNumberMajorSpawnable(true);
-        TriesMajorSpawnableLeft[BBS_AssignTries] = countMajorSpawnableLeft;
-       
-        instance:__ResetMajorsSpawns(BBM_Civilisations, BBM_HexMap);
-        if placementOK == false then
-            --instance:__ResetMajorsSpawns(BBM_Civilisations, BBM_HexMap);
-            BBM_HexMap.tempMajorSpawns[BBS_AssignTries] = {};
-            print("Failed try number "..tostring(BBS_AssignTries))
-        else
-            print("BBS_Success on try "..tostring(BBS_AssignTries),  os.date("%c"))
+                meanScore = totalScore / #list
+                if isTeamer and BBM_HexMap:IsTeamerValidContinentPlacement(index) == false then
+                    print("Malus try score because all team spawns in a single continent")
+                    meanScore = meanScore - 20;
+                end
+
+                minDiffScore = maxLocalScore - minLocalScore
+                -- Take the highest minimum score, if equals, highest mean
+                if (minLocalScore > globalMinScore) or (meanScore > maxMeanScore and minLocalScore >= globalMinScore) then
+                    BBS_Success = true;
+                    --globalMinDiffScore = minDiffScore;
+                    maxMeanScore = meanScore;
+                    globalMinScore = minLocalScore;
+                    globalMajorSpawnableScore = majorSpawnableScore;
+                    maxMeanScoreIndex = index;
+                end
+            end
+            print("Assign mean score for try "..tostring(index).." = "..meanScore.." with minimum score of "..tostring(minLocalScore).." and maximum of "..tostring(maxLocalScore))
         end
+
+        print("End Assign spawn order",  os.date("%c"))
+        print("BBS_AssignTries = "..tostring(BBS_AssignTries).." - BBS_Success = "..tostring(BBS_Success))
+        return BBS_Success, maxMeanScoreIndex
     end
-    local maxMeanScore = 0;
-    local globalMinScore = 0;
-    local maxMeanScoreIndex = 0
-    local globalMajorSpawnableScore = 0;
-    for index, c in pairs(BBM_HexMap.tempMajorSpawns) do
-        local list = BBM_HexMap.tempMajorSpawns[index]
-        local majorSpawnableScore = TriesMajorSpawnableLeft[index]
-        local minLocalScore = 9999;
-        local maxLocalScore = 0;
-        local minDiffScore = 0;
-        local meanScore = 0
-        if #list > 0 then
-            local totalScore = 0
-            for _, civscore in pairs(list) do
-                totalScore = totalScore + civscore.Score;
-                if civscore.Score < minLocalScore then
-                    minLocalScore = civscore.Score;
+    local BBS_Success, maxMeanScoreIndex = choosePlacement()
+    for _, step in ipairs(CCB_StartRules.RelaxationSteps) do
+        if BBS_Success then break end
+        local applied = false
+        for _, civ in ipairs(BBM_Civilisations) do
+            local profile = CCB_StartRules.Profile(civ.CivilizationLeader, civ.CivilizationName)
+            for _, rule in ipairs(profile and profile.conditions or {}) do
+                if rule.relaxAt == step then
+                    civ.CCBRelaxation = step
+                    applied = true
+                    print("[CCB_RULES] placement_relaxation", civ.CCBPlayerID, step, rule.kind, rule.type)
                 end
-                if civscore.Score > maxLocalScore then
-                    maxLocalScore = civscore.Score;
-                end
-            end
-
-            _Debug("majorSpawnableScore = ", majorSpawnableScore);
-
-            meanScore = totalScore / #list
-            if isTeamer and BBM_HexMap:IsTeamerValidContinentPlacement(index) == false then
-                print("Malus try score because all team spawns in a single continent")
-                meanScore = meanScore - 20;
-            end
-
-            minDiffScore = maxLocalScore - minLocalScore
-            -- Take the highest minimum score, if equals, highest mean
-            if (minLocalScore > globalMinScore) or (meanScore > maxMeanScore and minLocalScore >= globalMinScore) then
-                BBS_Success = true;
-                --globalMinDiffScore = minDiffScore;
-                maxMeanScore = meanScore;
-                globalMinScore = minLocalScore;
-                globalMajorSpawnableScore = majorSpawnableScore;
-                maxMeanScoreIndex = index;
             end
         end
-        print("Assign mean score for try "..tostring(index).." = "..meanScore.." with minimum score of "..tostring(minLocalScore).." and maximum of "..tostring(maxLocalScore))
+        if applied then
+            BBM_HexMap.RTSContinentSetup = {}
+            for _, civ in ipairs(BBM_Civilisations) do
+                civ.CentroidsScore = {}
+                civ.TeamerSide = ""
+                civ.TeamerContinentId = nil
+                civ:CalculateTotalScores(BBM_HexMap)
+            end
+            sortPlacementOrder()
+            BBS_Success, maxMeanScoreIndex = choosePlacement()
+        end
     end
-
-    print("End Assign spawn order",  os.date("%c"))
-    print("BBS_AssignTries = "..tostring(BBS_AssignTries).." - BBS_Success = "..tostring(BBS_Success))
     if BBS_Success then
         print("Selected try max score = "..tostring(maxMeanScoreIndex))
         if isTeamer then
@@ -308,6 +360,10 @@ function BBM_AssignStartingPlots.Create(args)
          -- Firaxis methods for attribution of spawns 
         for j, civ in pairs(BBM_Civilisations) do
             if civ.CivilizationLeader ~= BBS_LEADER_TYPE_SPECTATOR then
+                -- The original spawn balancing would turn desert starts green and
+                -- skip the cold-land pass for profiles sourced only from SQL.
+                civ.IsDesertBias = civ.IsDesertBias or CCB_StartRules.HasTerrainFamily(civ, "TERRAIN_DESERT")
+                civ.IsTundraBias = civ.IsTundraBias or CCB_StartRules.HasTerrainFamily(civ, "TERRAIN_TUNDRA")
                 civ.Player:SetStartingPlot(civ.StartingHex.Plot)
                 table.insert(BBM_HexMap.majorSpawns, civ.StartingHex);
                 local bW, nbW = civ.StartingHex:HasSpawnEnoughWalkableTiles()
@@ -343,27 +399,29 @@ function BBM_AssignStartingPlots.Create(args)
         BalanceAllCivYields(allSpawnBalancing)
         print("End InitSpawnBalancing",  os.date("%c"))
         
-        -- randomly place cs in free space
-        for i, cs in pairs(BBS_Citystates) do
-            local foundSpawn = false
-            local validspawnsleft = BBM_HexMap:GetAnyMinorSpawnablesTiles()
-            while foundSpawn == false do
-                local rng = TerrainBuilder.GetRandomNumber(#validspawnsleft - 1, "Random valid spawns");
-                local testedHex = validspawnsleft[rng+1]
-                if testedHex.IsCivStartingPlot == false then
-                    foundSpawn = true;
-                    cs:AssignMinorCivSpawn(BBM_HexMap, testedHex)
-                    cs.Player:SetStartingPlot(cs.StartingHex.Plot)
-                    _Debug("CS "..tostring(i).." - "..tostring(cs.CivilizationName).." spawn = "..tostring(cs.StartingHex:PrintXY()))
-                end
+        local placementError
+        for i, cs in ipairs(BBS_Citystates) do
+            local available = {}
+            for _, hex in ipairs(BBM_HexMap:GetAnyMinorSpawnablesTiles()) do
+                if not hex.IsCivStartingPlot then available[#available + 1] = hex end
             end
-            
+            if #available == 0 then
+                placementError = "no_city_state_start"
+                print("[CCB_RULES] no_city_state_start", cs.CivilizationName)
+                break
+            end
+            local pick = #available == 1 and 1 or TerrainBuilder.GetRandomNumber(#available, "Random valid spawns") + 1
+            cs:AssignMinorCivSpawn(BBM_HexMap, available[pick])
+            cs.Player:SetStartingPlot(cs.StartingHex.Plot)
+            _Debug("CS "..tostring(i).." - "..tostring(cs.CivilizationName).." spawn = "..tostring(cs.StartingHex:PrintXY()))
         end
+        CCB_RegionalCompensation.Run(BBM_HexMap, BBM_Civilisations, placementError)
         Game:SetProperty("BBM_RESPAWN", true)
         print("End Assign Centroid",  os.date("%c"))
     else
         print("BBM: To Many Attempts Failed - Go to Firaxis Placement")
-        CallFiraxisPlacement(args);
+        print("[CCB_RULES] using original placement fallback")
+        compensateFiraxisPlacement()
     end   
     
     print("-----------------------")
