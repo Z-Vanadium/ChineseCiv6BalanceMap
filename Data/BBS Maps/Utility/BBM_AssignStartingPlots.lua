@@ -90,6 +90,7 @@ function BBM_AssignStartingPlots.Create(args)
                 CivilizationType = value.CivilizationType,
                 TerrainType = value.TerrainType,
                 FeatureType = value.FeatureType,
+                ResourceType = value.ResourceType,
                 Tier = value.Tier,
                 Extra = value.Extra
             });

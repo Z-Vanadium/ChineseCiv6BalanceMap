@@ -912,7 +912,8 @@ function HexMap:CanCircumnavigate()
 end
 
 function HexMap:SetMinimumDistanceMajorToMajorCivs()
-    local minDistanceConfig = MapConfiguration.GetValue("BBMMinDistance");
+    -- Scripted lobbies can omit this value or supply a numeric string.
+    local minDistanceConfig = tonumber((MapConfiguration.GetValue("BBMMinDistance"))) or 0
     if minDistanceConfig == 0 then
         if self.mapScript == MapScripts.MAP_HIGHLANDS 
         or self.mapScript == MapScripts.MAP_LAKES 
@@ -3548,6 +3549,13 @@ function HexMap:RunKmeans(n, iters)
         nbLandTiles = nbLandTiles + 1
     end
     _Debug("k-means - nbLandTiles = "..tostring(nbLandTiles))
+    -- Very small islands can leave fewer usable samples than players and
+    -- city-states. No region pair means normal BBM failure and Firaxis fallback.
+    n = math.min(n, #points)
+    if n < 2 then
+        self.centroidsArray = {}
+        return
+    end
     -- Init centroids for Kmean
     self:InitKmeanCentroids(n, points)
     -- Run interations
@@ -3587,7 +3595,8 @@ function HexMap:InitKmeanCentroids(n, spawnableHex)
         _Debug("Analysis kmeans : "..tostring(sample_size * i + index).." and size = "..tostring(#spawnableHex))
 
         _Debug("Init random at centroid ("..tostring(randomHex.x)..", "..tostring(randomHex.y)..")")
-        table.insert(centroids, randomHex)
+        -- An empty cluster may never be rebuilt by UpdateCentroids.
+        table.insert(centroids, Centroid:new(randomHex.x, randomHex.y, i + 1))
     end
 
     -- OUTDATED random centroid selection
@@ -3637,7 +3646,8 @@ end
 function HexMap:CentroidGroupby(points)
 	local g = {};
 	for _, p in pairs(points) do
-		local centroid = p:Closest(self, self.centroidsArray);
+        -- Closest ignores zero distance. Co-located centers otherwise have no owner.
+        local centroid = p:Closest(self, self.centroidsArray) or self.centroidsArray[1]
 		g[centroid] = g[centroid] or {};
         p.Centroid = centroid
 		table.insert(g[centroid], p);

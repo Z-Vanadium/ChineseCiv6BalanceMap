@@ -46,14 +46,16 @@ end
 -- Fill all the biases data for the civ and set the parameters
 function CivilizationAssignSpawn:GetBiases()
     local biases = {};
-    if GameInfo.Leaders_XP2[self.CivilizationLeader] ~= nil and GameInfo.Leaders_XP2[self.CivilizationLeader].OceanStart == true then
+    local profile = CCB_StartRules.Profile(self.CivilizationLeader, self.CivilizationName)
+    local xp2 = GameInfo.Leaders_XP2[self.CivilizationLeader]
+    if (not profile or profile.replaceTerrain == false) and xp2 and xp2.OceanStart == true then
         --self.IsOceanBias = true;
         local bias = {};
         bias.IsNegative = false;
         bias.Tier = 1;
         bias.Type = "TERRAINS";
         bias.Value = g_TERRAIN_TYPE_COAST;
-        _Debug("BBM_AssignStartingPlots: Add Bias : Civilization",self.CivilizationName,"Bias Type:", bias.Type, "Tier :", bias.Tier, "Type :", row.TerrainType);
+        _Debug("BBM_AssignStartingPlots: Add Bias : Civilization",self.CivilizationName,"Bias Type:", bias.Type, "Tier :", bias.Tier, "Type :", bias.Value);
         table.insert(biases, bias);
         self.IsCoastalBias = true;
     end
@@ -199,6 +201,8 @@ end
 function GetTerrainIndex(terrainType)
     if (terrainType == "TERRAIN_COAST") then
         return g_TERRAIN_TYPE_COAST;
+    elseif terrainType == "TERRAIN_OCEAN" then
+        return g_TERRAIN_TYPE_OCEAN
     elseif (terrainType == "TERRAIN_DESERT") then
         return g_TERRAIN_TYPE_DESERT;
     elseif (terrainType == "TERRAIN_TUNDRA") then
@@ -334,7 +338,7 @@ function CivilizationAssignSpawn:CalculateOrderCentroidsScore(BBM_HexMap)
                     meanPeninsulaScore = meanPeninsulaScore + hex.PeninsulaScore;
                 end
             end
-            meanPeninsulaScore = meanPeninsulaScore / #validBiasTiles;
+            if #validBiasTiles > 0 then meanPeninsulaScore = meanPeninsulaScore / #validBiasTiles end
         end
         table.insert(self.CentroidsScore, { Centroid = centroid, Score = centScore, ValidTiles = validTiles, ValidTilesBias = validBiasTiles, MeanPeninsulaScore = meanPeninsulaScore, TundraScoring = centroid.TundraScore });
     end
@@ -834,6 +838,7 @@ function CivilizationAssignSpawn:ComputeBiasScoreCivCentroid(centroid)
     if self.CivilizationLeader == BBS_LEADER_TYPE_SPECTATOR or self.IsOceanBias then
         return;
     end
+    if #centroid.HexCluster == 0 then return 0 end
     local centScore = 0
     local nbBias = 0;
     for _, bias in pairs(self.CivilizationBiases) do
@@ -1088,6 +1093,12 @@ function CivilizationAssignSpawn:AssignMinorCivSpawn(BBM_HexMap, startingHex)
 end
 
 
+local exclusionField = {
+    NEGATIVE_TERRAINS = "TerrainType",
+    NEGATIVE_FEATURES = "FeatureType",
+    NEGATIVE_RESOURCES = "ResourceType"
+}
+
 -- Return a boolean testing bias respect on hex in parameter
 function CivilizationAssignSpawn:IsBiasRespected(hex, hexMap)
     if not CCB_StartRules.AcceptTerrain(self, hex) then return false end
@@ -1118,7 +1129,22 @@ function CivilizationAssignSpawn:IsBiasRespected(hex, hexMap)
         --     return false
         -- end
     end
-     -- Custom bias treated by valid tiles
+    -- Evaluate exclusions before any positive condition can return early.
+    local hasPositive = false
+    for _, bias in ipairs(self.CivilizationBiases) do
+        local field = exclusionField[bias.Type]
+        if not field then
+            hasPositive = true
+        elseif bias.Value ~= nil then
+            for ring = 1, 3 do
+                for _, tile in ipairs(hex.AllRing6Map[ring] or {}) do
+                    if tile[field] == bias.Value then return false end
+                end
+            end
+        end
+    end
+    if not hasPositive then return true end
+    -- Custom bias treated by valid tiles
     local isOneOfBiasRespected = false;
     for _, bias in pairs(self.CivilizationBiases) do
         local countHill = 0
@@ -1205,19 +1231,6 @@ function CivilizationAssignSpawn:IsBiasRespected(hex, hexMap)
                         -- Plains and grassland checked by density, tundra and desert bias in valid tile checks
                         isOneOfBiasRespected = true;
                     end            
-                elseif bias.Type == "NEGATIVE_TERRAINS" then
-                    -- Test: excluded by tile scoring
-                    if i < 4 and hring.TerrainType == bias.Value then
-                        return false;
-                    end
-                elseif bias.Type == "NEGATIVE_FEATURES" then
-                    if i < 4 and hring.FeatureType == bias.Value then
-                        return false;
-                    end
-                elseif bias.Type == "NEGATIVE_RESOURCES" then
-                    if i < 4 and hring.ResourceType == bias.Value then
-                        return false;
-                    end
                 end
             end
         end
