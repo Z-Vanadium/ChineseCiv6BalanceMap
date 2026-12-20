@@ -190,7 +190,10 @@ check('shared compensation respects another players negative feature binding', '
 CCB_StartRules.Bands={Fixture.band(1,1.2)}
 local a=Fixture.addPlayer(0,8,8,"LEADER_TRAJAN")
 local b=Fixture.addPlayer(1,16,8,"OTHER")
-b.CivilizationBiases={{Type="NEGATIVE_FEATURES",Value=GameInfo.Features.FEATURE_FOREST.Index}}
+b.CivilizationBiases={
+    {Type="NEGATIVE_FEATURES",Value=GameInfo.Features.FEATURE_FOREST.Index},
+    {Type="NEGATIVE_RESOURCES",Value=nil}
+}
 for _,h in pairs(Fixture.hexes) do h.IsTaggedAsMinimum=true end
 local shared=Map.GetPlot(12,8);shared.blockResource=true
 Fixture.hexes[shared.id].IsTaggedAsMinimum=false
@@ -535,6 +538,44 @@ assert(not out.ok and #out.changes==0 and p.f==-1 and p.r==-1)
 ''')
 
 lua=fresh()
+check('one remaining edit uses surplus food to add two production', '''
+local r=CCB_StartRules
+r.MaxEdits=1;r.AdditionalEdits=0;r.Tolerance=0
+r.Bands={{{food=1.8,prod=2/36},{food=1.8,prod=0}}}
+local a=Fixture.addPlayer(0,8,8,"OTHER")
+for i,h in pairs(Fixture.hexes) do Map.GetPlotByIndex(i).t=0;h.IsTaggedAsMinimum=true end
+local p=Map.GetPlot(8,9)
+Fixture.hexes[p.id].IsTaggedAsMinimum=false
+local out=CCB_RegionalCompensation.Run(Fixture.hexMap,{a})
+assert(out.ok and #out.changes==1 and p.t==4 and out.players[1].edits==1)
+''')
+
+check('no food surplus forbids trade even at production deficit', '''
+local r=CCB_StartRules
+r.MaxEdits=1;r.AdditionalEdits=0;r.Tolerance=0
+r.Bands={{{food=2,prod=2/36},{food=2,prod=0}}}
+local a=Fixture.addPlayer(0,8,8,"OTHER")
+for i,h in pairs(Fixture.hexes) do Map.GetPlotByIndex(i).t=0;h.IsTaggedAsMinimum=true end
+local p=Map.GetPlot(8,9)
+Fixture.hexes[p.id].IsTaggedAsMinimum=false
+local out=CCB_RegionalCompensation.Run(Fixture.hexMap,{a})
+assert(not out.ok and p.t~=4 and out.players[1].after[1].food>=2)
+''')
+
+check('legal last resort can preserve the new deer while changing grass hills', '''
+local r=CCB_StartRules
+r.MaxEdits=2;r.AdditionalEdits=0;r.Tolerance=0
+r.Bands={{{food=1.8,prod=38/36},{food=1.8,prod=1}}}
+r.Profiles.TEST={resources={{type="RESOURCE_DEER",radius=3,minimum=1}}}
+local a=Fixture.addPlayer(0,8,8,"TEST")
+for i,h in pairs(Fixture.hexes) do Map.GetPlotByIndex(i).t=1;h.IsTaggedAsMinimum=true end
+local p=Map.GetPlot(8,9);p.f=0
+local q=Map.GetPlot(9,8);q.t=0
+Fixture.hexes[p.id].IsTaggedAsMinimum=false
+local out=CCB_RegionalCompensation.Run(Fixture.hexMap,{a})
+assert(out.ok and #out.changes==2 and p.t==4 and p.f==0 and p.r==GameInfo.Resources.RESOURCE_DEER.Index)
+''')
+
 check('last resort retains forest and hills while improving food', '''
 CCB_StartRules.Bands={Fixture.band(1.01,0)}
 local a=Fixture.addPlayer(0,8,8,"OTHER")

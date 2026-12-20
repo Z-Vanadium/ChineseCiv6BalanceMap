@@ -238,9 +238,11 @@ local function attempt(ctx, owner, p, mutation, binding)
         local ring = distance(other.start, p)
         if ring <= 4 then
             for _, bias in ipairs(other.civ.CivilizationBiases or {}) do
-                if (bias.Type == "NEGATIVE_FEATURES" and mutation.feature == bias.Value) or
+                if bias.Value ~= nil and (
+                    (bias.Type == "NEGATIVE_FEATURES" and mutation.feature == bias.Value) or
                     (bias.Type == "NEGATIVE_TERRAINS" and mutation.terrain == bias.Value) or
-                    (bias.Type == "NEGATIVE_RESOURCES" and mutation.resource == bias.Value) then return false end
+                    (bias.Type == "NEGATIVE_RESOURCES" and mutation.resource == bias.Value)
+                ) then return false end
             end
         end
         if ring <= R.Radius then affected[#affected + 1] = { player = other, plots = other.plots } end
@@ -492,7 +494,30 @@ local function enrich(ctx, player)
                 need = need + math.ceil(math.max(0, target(z)[yield] - m[yield] - EPSILON) * m.count)
             end
         end
-        if need > player.budget - player.edits then
+        local scarce = need > player.budget - player.edits
+        -- In a food-rich zone a grass flat can recover two production in a
+        -- single edit. Do not trade away the food floor or disturb resources.
+        local function tradeFoodForProduction(allowHills)
+            for i = 1, #player.plots do
+                local p = player.plots[(i + offset - 1) % #player.plots + 1]
+                local z = distance(player.start, p) <= 3 and 1 or 2
+                local m, t = measured[z], target(z)
+                if needsZone(z) and m.prod + EPSILON < t.prod and
+                    (m.food - t.food + R.Tolerance) * m.count + EPSILON >= 1 and
+                    -- mutable excludes all original resources. A resource added
+                    -- during compensation must survive attempt's legal readback.
+                    mutable(ctx,p) and
+                    (p:GetFeatureType() == -1 or p:GetFeatureType() == forest) then
+                    local name = typeName("Terrains", p:GetTerrainType())
+                    if name == "TERRAIN_GRASS" or (allowHills and name == "TERRAIN_GRASS_HILLS") then
+                        local hills = index("Terrains","TERRAIN_PLAINS_HILLS")
+                        if hills and attempt(ctx,player,p,{terrain=hills,cost=1}) then return true end
+                    end
+                end
+            end
+            return false
+        end
+        if scarce then
             for z, m in ipairs(measured) do
                 local food = target(z).food - R.Tolerance - m.food
                 local prod = target(z).prod - R.Tolerance - m.prod
@@ -515,6 +540,7 @@ local function enrich(ctx, player)
                 end
                 if changed then break end
             end
+            if not changed then changed = tradeFoodForProduction(false) end
         end
         for i = 1, #player.plots do
             if changed then break end
@@ -582,6 +608,7 @@ local function enrich(ctx, player)
                 end
             end
         end
+        if not changed then changed = tradeFoodForProduction(true) end
         if not changed then
             local nearbyOffset = randomStart(player.nearby, "CCB terrain fallback")
             for i = 1, #player.nearby do
