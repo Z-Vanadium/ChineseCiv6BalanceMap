@@ -3,15 +3,68 @@ import argparse
 import csv
 import json
 import hashlib
+import math
 from pathlib import Path
 from compare_sync_logs import differences, parse_audit
 
-def distance(a):
-    # Odd rows shift east. Pangaea wraps in X.
-    (y,x),(v,u)=[divmod(a.starts['major',slot],a.width) for slot in (0,1)]
+def plot_distance(a,left,right):
+    # Odd rows shift east. Inland Sea and Tilted Axis do not wrap.
+    (y,x),(v,u)=[divmod(plot,a.width) for plot in (left,right)]
     dq=(x-y//2)-(u-v//2)
     dr=y-v
+    if a.map_script.lower() in ('inlandsea.lua','tilted_axis.lua'):
+        return max(abs(dq),abs(dr),abs(dq+dr))
     return min(max(abs(d),abs(dr),abs(d+dr)) for d in (dq,dq+a.width,dq-a.width))
+
+def distance(a):
+    return plot_distance(a,a.starts['major',0],a.starts['major',1])
+
+def inspect_changes(a,band):
+    """Replay both clients' common edit log against the actual plot snapshots."""
+    layer=[p[:3] for p in a.plots['before']]
+    by_seat={seat:0 for seat in a.order}
+    sequence=[]
+    touched=set()
+    topology=0
+    for row in a.rules:
+        if row[0]!='edit': continue
+        seat,idx,cost=map(int,row[1:4])
+        if seat not in by_seat or not 0<=idx<len(layer):
+            raise ValueError('invalid edit seat/plot')
+        sequence.append(a.order.index(seat))
+        if plot_distance(a,a.starts['major',seat],idx)>6:
+            raise ValueError('edit beyond six rings')
+        for (kind,_),start in a.starts.items():
+            if start>=0 and (idx==start or (kind=='minor' and plot_distance(a,start,idx)<=2)):
+                raise ValueError(f'protected plot changed: {idx}')
+        before,after=tuple(map(int,row[6:9])),tuple(map(int,row[9:12]))
+        if layer[idx]!=before or cost!=sum(x!=y for x,y in zip(before,after)) or cost<=0:
+            raise ValueError(f'edit log/cost mismatch at {idx}')
+        by_seat[seat]+=cost
+        topology+=int(row[5]=='true')
+        touched.add(idx)
+        layer[idx]=after
+    if sequence!=sorted(sequence): raise ValueError('out-of-order edit')
+    for i,actual in enumerate(a.plots['after']):
+        if layer[i]!=actual[:3] or (i not in touched and actual!=a.plots['before'][i]):
+            raise ValueError(f'unexplained plot difference at {i}')
+    for seat in a.order:
+        who,=[r for r in a.rules if r[:2]==('slot',str(seat))]
+        n=0
+        for row in a.rules:
+            if row[:2]!=('audit',str(seat)): continue
+            data=dict(zip(row[4::2],map(float,row[5::2])))
+            n+=int(data['before_tiles'])
+            for name,base in [('food',1.65),('prod',1.25)]:
+                expected=base+(band-2)*.1-(int(row[3])-1)*.1
+                if not (math.isclose(data['target_'+name],expected) and
+                        math.isclose(data['floor_'+name],expected-.05)):
+                    raise ValueError('wrong thresholds')
+        budget=min(50,max(12,math.ceil(n*(.25,.30,.35)[band-1])))
+        used=by_seat[seat]
+        if used>budget+20 or list(map(int,who[10:17:2]))!=[used,budget+20,budget,max(0,used-budget)]:
+            raise ValueError(f'wrong budget for {seat}')
+    return len(touched),topology
 
 REQUIRED = {
     '86b6a3f8-9ca8-58de-8428-781e5a326c39', '9a977b25-b87a-5153-a7bd-be575da25290',
@@ -45,6 +98,16 @@ def read_case(root):
         raise ValueError('unexpected game or map seed/script')
     if a.order!=(0,1) or len(profile_sets[0])!=2:
         raise ValueError('unexpected seat order or missing profile evidence')
+    final,=[r for r in a.rules if r[0]=='final']
+    info=dict(zip(final[2::2],final[3::2]))
+    band=int(info['richness'])
+    if band not in (1,2,3) or band!=case.get('band',2):
+        raise ValueError('wrong richness')
+    spacing=case.get('spacing',0)
+    if spacing and (distance(a)<spacing or not any('BBMDistance = ' in l and l.split()[-1]==str(spacing) for l in lines)):
+        raise ValueError('spacing was not applied')
+    distinct,topology=inspect_changes(a,band)
+    overlap=sum(int(row[3]) for row in a.rules if row[0]=='overlap')
     signature=hashlib.sha256(json.dumps([case,sorted(sync['active'])],sort_keys=True).encode()).hexdigest()[:16]
     rows=[]
     attempts=sum('BBS_Success on try ' in line or 'Failed try number ' in line for line in lines)
@@ -76,8 +139,12 @@ def read_case(root):
         for row in a.rules:
             if row[:2]!=('audit',str(slot)):continue
             fields=dict(zip(row[4::2],map(float,row[5::2])))
+            if not all(map(math.isfinite,fields.values())):
+                raise ValueError('non-finite yield audit')
             def meets(prefix):
                 return fields[prefix+'tiles']>0 and all(fields[prefix+k]+1e-8>=fields['floor_'+k] for k in ('food','prod'))
+            if a.outcome[0]=='target' and any(fields[k]+1e-8<fields['target_'+k] for k in ('food','prod')):
+                raise ValueError('target status below the actual target')
             rows.append(dict(case=signature,run=root.name,seed=case['seed'],game=case['game_seed'],leader=leader,
                 seat=slot,terrain=prof[5],binding=bool(valid),resource=resource or '',count=bound[0][4] if bound else '',
                 x=who[5],y=who[6],profile={'10':'A','01':'B','11':'AB','00':'none'}[kind],
@@ -85,6 +152,8 @@ def read_case(root):
                 order='>'.join(map(str,a.order)),research=sync['research_traffic'],turn=sync['turn'],
                 zone='R1-3' if row[3]=='1' else 'R4-6',before=meets('before_'),after=meets(''),
                 **fields,edits=who[10],budget=who[12],status=a.outcome[0],plots=a.width*a.height,
+                map_script=a.map_script,width=a.width,height=a.height,band=band,spacing=spacing,
+                overlap=overlap,distinct_plots=distinct,topology_edits=topology,contacts=info['climate_contacts'],
                 distance=distance(a),attempts=attempts,failed_attempts=failed,relaxation=who[8],
                 base_budget=who[14],extra_used=who[16],fallback=fallback))
     return rows

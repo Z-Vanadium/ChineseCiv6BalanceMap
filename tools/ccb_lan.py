@@ -124,16 +124,28 @@ def verify(root):
     print(root.name,summary['status'],profiles,flush=True)
     return 0 if summary['status'] in ('target','within_tolerance') and all(r['binding'] and r['after'] for r in checks) else 1
 
-def run(seed,pair):
+def fixture(script,seed,map_script,size,band,spacing):
+    # Set lobby parameters only in the private front-end fixture.
+    for key,value in [('12122027',str(seed)),('12122026',str(seed-1)),
+                      ('MAPSIZE_DUEL','MAPSIZE_'+size),('Pangaea.lua',map_script)]:
+        if script.count(key)!=1: raise ValueError('fixture changed: '+key)
+    anchor='    HideGameSetup()'
+    if script.count(anchor)!=1: raise ValueError('fixture changed: '+anchor)
+    script=script.replace('12122026','GAME_SEED_PLACEHOLDER').replace('12122027',str(seed)).replace('GAME_SEED_PLACEHOLDER',str(seed-1))
+    return script.replace('MAPSIZE_DUEL','MAPSIZE_'+size).replace('Pangaea.lua',map_script).replace(
+        anchor, f'    MapConfiguration.SetValue("resources", {band})\n'
+                f'    MapConfiguration.SetValue("BBMMinDistance", {spacing})\n'+anchor)
+
+def run(seed,pair,map_script,size,band,spacing):
     def configure(script,group):
-        return setup(script.replace('12122027',str(seed)).replace('12122026',str(seed-1)).replace('MAPSIZE_DUEL','MAPSIZE_SMALL'),group)
+        return setup(fixture(script,seed,map_script,size,band,spacing),group)
     twins.enable_selected=stage
     twins.twin_guard.limit_resident=resident_limit
     twins.separate_setup=configure
     args=['--lan-sync','--lean-render','--plugin','--loader','1.5.5','--profile','background','--tick','150','--leaders',*pair]
     for guid in [*ids.values(),beta,qa]:args+=['--mod',guid]
     opts=twins.parse(args)
-    case=dict(seed=seed,game_seed=seed-1,leaders=pair,script='Pangaea.lua',size='SMALL',
+    case=dict(seed=seed,game_seed=seed-1,leaders=pair,script=map_script,size=size,band=band,spacing=spacing,
         sql=hashlib.sha256(profile_sql()).hexdigest(),minimum=resource_minimum,
         compensation=hashlib.sha256((proj/'Data/BBS Maps/Utility/CCB_RegionalCompensation.lua').read_bytes()).hexdigest())
     rc=twins.run(opts)
@@ -146,6 +158,10 @@ if __name__=='__main__':
     parser.add_argument('--verify',type=Path)
     parser.add_argument('--cache-run',type=Path)
     parser.add_argument('--seeds',nargs='+',type=int)
+    parser.add_argument('--map',default='Pangaea.lua',choices=['Pangaea.lua','Archipelago_XP2.lua','Continents.lua','Highlands_XP2.lua','InlandSea.lua','Island_Plates.lua','Terra.lua','Seven_Seas.lua'])
+    parser.add_argument('--size',default='SMALL',choices=['DUEL','TINY','SMALL','STANDARD'])
+    parser.add_argument('--band',type=int,choices=[1,2,3],default=2)
+    parser.add_argument('--spacing',type=int,choices=[0,*range(6,16)],default=0)
     parser.add_argument('--minimum',type=int,default=1,choices=range(1,7),help="private resource stress test")
     parser.add_argument('--pair',choices=['cold','reverse','other','matrix'],default='cold')
     a=parser.parse_args()
@@ -162,7 +178,7 @@ if __name__=='__main__':
     for j,seed in enumerate(a.seeds):
         pair=pairs[a.pair if a.pair!='matrix' else ('cold','other','reverse')[j%3]]
         if not 2<=seed<=2147483647:parser.error('seed outside range')
-        rc=run(seed,pair)
+        rc=run(seed,pair,a.map,a.size,a.band,a.spacing)
         if rc>1:sys.exit(rc)
         result=max(rc,result)
     sys.exit(result)
