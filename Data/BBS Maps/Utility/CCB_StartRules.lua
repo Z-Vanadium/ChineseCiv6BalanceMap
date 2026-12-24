@@ -270,7 +270,8 @@ function R.Score(civ, hex)
     -- With a tundra preference, favor the forested side of the snow line.
     -- Do not dilute a profile that explicitly requests deep tundra.
     if not civ.IsDeepTundra and R.HasTerrainFamily(civ,"TERRAIN_TUNDRA")
-        and MapConfiguration and tonumber((MapConfiguration.GetValue("resources")))==3 then
+        and MapConfiguration and (tonumber((MapConfiguration.GetValue("resources")))==3
+            or MapConfiguration.GetValue("MAP_SCRIPT")=="Highlands_XP2.lua") then
         local snow=0
         for ring=1,6 do
             for _,other in ipairs(hex.AllRing6Map[ring] or {}) do
