@@ -17,11 +17,35 @@ def private_stage(db,target,mods):
     src=f.read_bytes()
     if src.count(old)!=1: raise ValueError('unexpected map audit switch')
     f.write_bytes(src.replace(old,b'local syncAudit = true or GameConfiguration and'))
+    # Query native IsLake before any six-ring edits, only in the isolated fixture.
+    mark=b'logSyncPlots("before")'
+    data=f.read_bytes()
+    if data.count(mark)!=1: raise ValueError("unexpected snapshot hook")
+    f.write_bytes(data.replace(mark,mark+b"""
+        for y=0,height-1 do
+            local cells={}
+            for x=0,width-1 do
+                local plot=Map.GetPlot(x,y)
+                cells[x+1]=plot:IsWater() and (plot:IsLake() and "L" or "S") or "."
+            end
+            print("[CCB_WATER]", y, table.concat(cells))
+        end"""))
     return group
 
 def selection(script,group,case):
     roster=(ll.HERE/'lan_roster.lua').read_text('utf8')
-    roster=roster.replace('LOWLOAD_LEADER_A',case['leaders'][0]).replace('LOWLOAD_LEADER_B',case['leaders'][1])
+    count=len(case['leaders'])
+    requested='{"LOWLOAD_LEADER_A","LOWLOAD_LEADER_B"}'
+    if requested not in roster or 'for id=0,1 do' not in roster:
+        raise ValueError('changed roster template')
+    roster=roster.replace(requested,'{'+','.join(map(json.dumps,case['leaders']))+'}')
+    roster=roster.replace('for id=0,1 do','for id=0,#requested-1 do')
+    if count==8:
+        for key,value,expected in [('SetMaxMajorPlayers(2)','SetMaxMajorPlayers(8)',1),
+                ('SetParticipatingPlayerCount(2)','SetParticipatingPlayerCount(8)',2),
+                ('"CITY_STATE_COUNT", 2','"CITY_STATE_COUNT", 12',1)]:
+            if script.count(key)!=expected:raise ValueError('changed fixture: '+key)
+            script=script.replace(key,value)
     roster=roster.replace('SlotStatus.SS_OPEN','SlotStatus.SS_COMPUTER')
     first=script.index('    PlayerConfigurations[0]:SetSlotStatus(')
     last=script.index('    g_GameParameters:FullRefresh()',first)
@@ -40,7 +64,7 @@ def settled(lines,case):
         seed,game=map(int,audit.seeds.split(':'))
         if (not j and (seed,game)!=(case['seed'],case['seed']-1)) or audit.map_script.lower()!=case['script'].lower():
             raise ValueError('wrong original seeds or map')
-        if audit.order!=(0,1): raise ValueError('wrong single-player order')
+        if audit.order!=tuple(range(len(case["leaders"]))): raise ValueError('wrong single-player order')
         if any(seed == attempt[0] for attempt in attempts):
             raise ValueError('native retry reused a map seed')
         if j+1<len(starts):
@@ -184,8 +208,8 @@ if __name__=='__main__':
     p.add_argument('--verify',type=Path)
     p.add_argument('--run',action='store_true')
     p.add_argument('--seed',type=int,default=1405)
-    p.add_argument('--map',choices=['Archipelago_XP2.lua','Continents.lua','Pangaea.lua','InlandSea.lua','Highlands_XP2.lua'],default='Continents.lua')
-    p.add_argument('--size',choices=['DUEL','TINY','SMALL'],default='DUEL')
+    p.add_argument('--map',choices=['Archipelago_XP2.lua','Continents.lua','Pangaea.lua','InlandSea.lua','Highlands_XP2.lua','Lakes.lua'],default='Continents.lua')
+    p.add_argument('--size',choices=['DUEL','TINY','SMALL','STANDARD'],default='DUEL')
     p.add_argument('--band',type=int,choices=(1,2,3),default=2)
     p.add_argument('--spacing',type=int,choices=[0,*range(6,16)],default=0)
     p.add_argument('--turns',type=int,default=2)
@@ -193,7 +217,7 @@ if __name__=='__main__':
     p.add_argument('--cache-run',type=Path)
     roster=p.add_mutually_exclusive_group()
     roster.add_argument('--other',action='store_true')
-    roster.add_argument('--leaders',nargs=2,metavar=('HUMAN','AI'),help='two distinct leader IDs from the external pack')
+    roster.add_argument('--leaders',nargs='+',metavar='LEADER',help='two or eight distinct leader IDs from the external pack')
     a=p.parse_args()
     if a.verify: raise SystemExit(verify(a.verify))
     if a.pack:
@@ -209,8 +233,9 @@ if __name__=='__main__':
         lan.cache=profile/twins.DOCS/'Mods'
     if a.leaders:
         import re
-        if not a.pack or len(set(a.leaders))!=2 or not all(re.fullmatch(r'LEADER_[A-Za-z0-9_]+',s) for s in a.leaders):
-            p.error('specify two distinct external leader IDs and --pack')
+        if not a.pack or len(a.leaders) not in (2,8) or len(set(a.leaders))!=len(a.leaders) or not all(re.fullmatch(r'LEADER_[A-Za-z0-9_]+',s) for s in a.leaders):
+            p.error('specify two or eight distinct external leader IDs and --pack')
+        if len(a.leaders)==8 and a.size!='STANDARD':p.error('eight leaders require STANDARD')
     if not a.run or not 2<=a.seed<=2147483647: p.error('explicit --run and valid seed required')
     raise SystemExit(run(dict(seed=a.seed,script=a.map,size=a.size,band=a.band,spacing=a.spacing,
                               leaders=a.leaders or (lan.leaders[2:] if a.other else lan.leaders[:2])),a.turns))
