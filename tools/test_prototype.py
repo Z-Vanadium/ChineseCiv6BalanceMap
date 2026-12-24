@@ -586,6 +586,32 @@ local out=CCB_RegionalCompensation.Run(Fixture.hexMap,{a})
 assert(#out.changes==1 and p.t==1 and p.f==0 and p.r==-1 and out.players[1].edits==1)
 ''')
 
+for label,setup,expected in [
+    ('production floor on an unlocked marsh', '', 'out.ok and p.f==-1 and p.t==1 and owner.edits==2'),
+    ('marsh changes cannot spend past budget', 'r.MaxEdits=1', 'not out.ok and p.f==3 and p.t==0 and owner.edits==0'),
+    ('marsh changes preserve a locked tile', 'Fixture.hexes[p.id].IsTaggedAsMinimum=true', 'not out.ok and p.f==3 and p.t==0'),
+    ('marsh changes protect the food floor', 'r.Bands[1][1].food=1+2/36', 'not out.ok and p.f==3 and p.t==0 and owner.edits==0'),
+    ('marsh changes cannot consume resources', 'p.r=GameInfo.Resources.RESOURCE_RICE.Index', 'not out.ok and p.f==3 and p.t==0 and p.r==GameInfo.Resources.RESOURCE_RICE.Index'),
+    ('marsh removal silently refused', 'TerrainBuilder.SetFeatureType=function(q,f) if f~=-1 then q.f=f end end', 'not out.ok and p.f==3 and p.t==0 and owner.edits==0'),
+]:
+    check(label, '''
+local r=CCB_StartRules
+r.MaxEdits=2;r.AdditionalEdits=0;r.Tolerance=0
+r.Bands={{{food=1,prod=1},{food=0,prod=0}}}
+GameInfo.Features[3]={Index=3,FeatureType="FEATURE_MARSH"}
+GameInfo.Features.FEATURE_MARSH=GameInfo.Features[3]
+local a=Fixture.addPlayer(0,8,8,"OTHER")
+for _,h in pairs(Fixture.hexes) do h.IsTaggedAsMinimum=true end
+local p=Map.GetPlot(8,9);p.t=0;p.f=3;p.blockResource=true
+local get=p.GetYield
+p.GetYield=function(q,k) return get(q,k)+((q.f==3 and k==0) and 1 or 0) end
+Fixture.hexes[p.id].IsTaggedAsMinimum=false
+''' + setup + '''
+local out=CCB_RegionalCompensation.Run(Fixture.hexMap,{a})
+local owner=out.players[1]
+assert('''+expected+''')
+''')
+
 check('illegal retained forest rolls back the terrain too', '''
 CCB_StartRules.Bands={Fixture.band(1.01,0)}
 local a=Fixture.addPlayer(0,8,8,"OTHER")

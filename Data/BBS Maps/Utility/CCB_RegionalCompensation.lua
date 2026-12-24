@@ -281,7 +281,9 @@ local function attempt(ctx, owner, p, mutation, binding)
     local bindingRadius = binding and resourceRequirement(owner, binding)
     local bindingBefore = binding and countResource(owner, binding, bindingRadius)
     if mutation.terrain then
-        local keepFeature = old.feature ~= -1
+        if mutation.drainMarsh and (old.resource ~= -1 or old.feature ~= index("Features","FEATURE_MARSH")
+            or typeName("Terrains",old.terrain) ~= "TERRAIN_GRASS" or topology) then return false end
+        local keepFeature = old.feature ~= -1 and not mutation.drainMarsh
         if keepFeature and p:IsWater() then return false end
         if keepFeature and convertible(p) then return false end
         for _, entry in ipairs(affected) do
@@ -298,7 +300,7 @@ local function attempt(ctx, owner, p, mutation, binding)
             end
         end
         if old.resource ~= -1 then ResourceBuilder.SetResourceType(p, -1) end
-        if keepFeature then TerrainBuilder.SetFeatureType(p, -1) end
+        if keepFeature or mutation.drainMarsh then TerrainBuilder.SetFeatureType(p, -1) end
         TerrainBuilder.SetTerrainType(p, mutation.terrain)
         if keepFeature then
             if not TerrainBuilder.CanHaveFeature(p, old.feature) then restore(p, old); return false end
@@ -325,7 +327,8 @@ local function attempt(ctx, owner, p, mutation, binding)
         end
     end
     -- Readback: a setter that silently did nothing must never satisfy a guarantee.
-    legal = legal and (not mutation.terrain or p:GetTerrainType() == mutation.terrain)
+    legal = legal and (not mutation.drainMarsh or p:GetFeatureType() == -1)
+        and (not mutation.terrain or p:GetTerrainType() == mutation.terrain)
         and (not mutation.feature or p:GetFeatureType() == mutation.feature)
         and (not mutation.resource or p:GetResourceType() == mutation.resource)
     if legal and topology then
@@ -719,6 +722,23 @@ local function enrich(ctx, player)
                     end
                 end
                 if changed then break end
+            end
+        end
+        -- Last resort when even legal shore/mountain changes cannot close a
+        -- production shortfall. Keep floodplains, deposits and protected tiles.
+        if not changed and belowFloor and marsh then
+            for i=1,#player.plots do
+                local p=player.plots[(i+offset-1)%#player.plots+1]
+                local z=distance(player.start,p)<=3 and 1 or 2
+                local m,t=measured[z],target(z)
+                if m.prod+EPSILON<t.prod-R.Tolerance and p:GetFeatureType()==marsh
+                    and p:GetResourceType()==-1 and mutable(ctx,p)
+                    and typeName("Terrains",p:GetTerrainType())=="TERRAIN_GRASS"
+                    and attempt(ctx,player,p,{terrain=index("Terrains","TERRAIN_GRASS_HILLS"),
+                        drainMarsh=true,cost=2}) then
+                    if deficit(C.Measure(player),R.Tolerance)<EPSILON then return end
+                    changed=true;break
+                end
             end
         end
         if not changed then return end
