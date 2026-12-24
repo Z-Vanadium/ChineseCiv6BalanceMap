@@ -34,6 +34,15 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+EXTERNAL = None
+LINEUP = []
+EXTRA = [
+    ("LEADER_MENELIK","CIVILIZATION_ETHIOPIA"),
+    ("LEADER_HOJO","CIVILIZATION_JAPAN"),
+    ("LEADER_HARALD_ALT","CIVILIZATION_NORWAY"),
+    ("LEADER_ABRAHAM_LINCOLN","CIVILIZATION_AMERICA")
+]
+
 def setup_probe():
     # Only the trusted checked-in fixture. This is not a user SQL importer.
     db = sqlite3.connect(":memory:")
@@ -51,7 +60,12 @@ def setup_probe():
                           for k, v in dict(row).items() if v is not None]
                 rows.append("{" + ",".join(values) + "}")
             tables.append(f"SIM.gameData.{table}=" + "{" + ",\n".join(rows) + "}")
-        return "\n".join(tables) + "\n" + PROBE.read_text("utf-8")
+        source=PROBE.read_text("utf-8")
+        if LINEUP:
+            rows=", ".join("{"+json.dumps(k)+","+json.dumps(v)+"}" for k,v in LINEUP)
+            source=source.replace("for i, entry in ipairs(roster) do",
+                "roster={"+rows+"}\nfor i, entry in ipairs(roster) do")
+        return "\n".join(tables) + "\n" + source
     finally:
         db.close()
 
@@ -121,7 +135,7 @@ def audit(lines, richness):
     slots = rules("slot")
     if passed and ([row[0] for row in slots] != list(map(str, range(8))) or
                    len(records("[CCB_PROFILE]")) != 8 or len(rules("audit")) != 16 or
-                   len(rules("binding")) != 2 or rules("placement_error") or rules("missing_start")):
+                   (not EXTERNAL and len(rules("binding")) != 2) or rules("placement_error") or rules("missing_start")):
         raise ValueError("missing or reordered player results")
     for who in slots:
         slot, leader, civ, start, x, y, *rest = who
@@ -132,7 +146,14 @@ def audit(lines, richness):
         if (start != "start" or spent != int(data["edits"]) or spent > int(data["budget"]) or
                 int(data["additional_used"]) != max(0, spent - int(data["base"]))):
             raise ValueError(f"invalid slot {who}")
-        if int(slot) < len(expected):
+        if EXTERNAL and int(slot)<len(EXTERNAL):
+            from ccb_seed_report import check_profile
+            if list(EXTERNAL)[int(slot)]!=leader or (LINEUP and LINEUP[int(slot)][1]!=civ):
+                raise ValueError("wrong leader or civilization")
+            relaxed={row[2] for row in rules("resource_relaxation") if row[0]==slot}
+            if not check_profile(prof,EXTERNAL[leader],resources,relaxed) and passed:
+                raise ValueError("incorrect profile or resource results")
+        elif int(slot) < len(expected):
             name, conditions, terrain, resource = expected[int(slot)]
             if leader != name or prof[1:5] != [name, "configured", str(conditions), str(int(bool(resource)))]:
                 raise ValueError(f"wrong fixture {prof}")
@@ -163,10 +184,10 @@ def audit(lines, richness):
                 raise ValueError("target status below requested yield")
             zones.append(values)
         players.append(dict(slot=int(slot), leader=leader, civilization=civ, start=[int(x), int(y)],
-                            profile=prof[2], terrain=prof[5], resources=resources,
+                            profile=prof[2], terrain=prof[5], resources=resources, relaxation=data["relaxation"],
                             edits=int(data["edits"]), budget=int(data["budget"]),
                             extra=int(data["additional_used"]), unmet=data["unmet"], zones=zones))
-    return dict(status=status, players=players, changes=len(edits),
+    return dict(status=status, players=players, changes=len(edits), relaxations=rules("resource_relaxation")+rules("placement_relaxation"),
                 topology_edits=sum(e[4] == "true" for e in edits),
                 binding_edits=sum(e[3] == "true" for e in edits),
                 climate_contacts=int(meta["climate_contacts"]), overlap=rules("overlap"),
@@ -177,6 +198,9 @@ def audit(lines, richness):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lineup",type=Path,help="JSON list of eight [leader,civilization] pairs")
+    parser.add_argument("--eight",action="store_true",help="exercise four extra configured leaders")
+    parser.add_argument("--pack",type=Path,help="trusted local external pack")
     parser.add_argument("--maps", nargs="+", choices=FILES, default=FILES[:3])
     parser.add_argument("--seeds", nargs="+", type=int, required=True)
     parser.add_argument("--richness", nargs="+", type=int, choices=[1, 2, 3], default=[2])
@@ -194,6 +218,24 @@ def main():
         parser.error(f"requires {PREVIEW}")
     sys.path.insert(0, str(PREVIEW))
     import loadtest
+    global PROFILE, EXTERNAL, LINEUP
+    if args.lineup: args.eight=True
+    if args.eight and not args.pack: parser.error("--eight requires --pack")
+    if args.pack:
+        PROFILE=args.pack/"Profiles.sql"
+        from ccb_seed_report import expected_profiles
+        line=[("LEADER_MANSA_MUSA","CIVILIZATION_MALI"),("LEADER_MER_MANNERHEIM","CIVILIZATION_MER_FINLAND"),
+              ("LEADER_AMBIORIX","CIVILIZATION_GAUL"),("LEADER_TRAJAN","CIVILIZATION_ROME")]
+        if args.eight:
+            line.extend(EXTRA)
+            if args.lineup:
+                import re
+                line=json.loads(args.lineup.read_text("utf-8-sig"))
+                if len(line)!=8 or any(not re.fullmatch("LEADER_[A-Z0-9_]+",k) or
+                    not re.fullmatch("CIVILIZATION_[A-Z0-9_]+",v) for k,v in line) or len(set(k for k,v in line))!=8:
+                    parser.error("expected eight distinct leaders and their civilization IDs")
+            LINEUP=line
+        EXTERNAL=expected_profiles(PROFILE.read_bytes(),[name for name,_ in line])
     probe = setup_probe()
     out = (args.out or ROOT/"prototype-replay"/("qa-"+uuid.uuid4().hex[:12])).resolve()
     if out.exists():
@@ -208,6 +250,10 @@ def main():
               "sha256": {p.name: digest(p) for p in (PROFILE, SCHEMA, PROBE, Path(__file__),
                                                     PREVIEW/"loadtest.py", PREVIEW/"sim/stubs_civ6.lua", *inputs)},
               "budget": args.budget, "cases": []}
+    if EXTERNAL: report["simulation"]="Civ6MapPreview XP2; 4 external profiles + 4 simulated players"
+    if args.eight:
+        report["simulation"]="Civ6MapPreview XP2; eight external profiles"
+        report["lineup"]=LINEUP
     for params in itertools.product(args.maps, args.seeds, args.richness):
         case = run_case(loadtest, out, probe, *params, budget=args.budget, hashes=report["sha256"])
         report["cases"].append(case)

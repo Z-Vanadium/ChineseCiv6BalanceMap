@@ -11,10 +11,11 @@ leaders=['LEADER_MANSA_MUSA','LEADER_MER_MANNERHEIM','LEADER_AMBIORIX','LEADER_T
 # Deduplicate only immutable media between private test profiles on the same volume.
 assets={}
 cache=None
+pack=None
 resource_minimum=1
 
 def profile_sql():
-    data=(here/'lan_fixture/Profiles.sql').read_bytes()
+    data=((pack or here/'lan_fixture')/'Profiles.sql').read_bytes()
     if resource_minimum!=1:
         if data.count(b"',3,1,1)")!=2:
             raise ValueError("unexpected resource template")
@@ -69,7 +70,7 @@ def stage(db,target,mods):
         assert not rel.is_absolute() and '..' not in rel.parts
         (dest/rel).parent.mkdir(parents=True,exist_ok=True)
         copy(proj/rel,dest/rel)
-    shutil.copytree(here/'lan_fixture',target/'CCB_Binding_QA')
+    shutil.copytree(pack or here/'lan_fixture',target/'CCB_Binding_QA')
     (target/'CCB_Binding_QA/Profiles.sql').write_bytes(profile_sql())
     with sqlite3.connect(db) as con:
         for f in target.glob('*/*.modinfo'):
@@ -86,6 +87,35 @@ def stage(db,target,mods):
                 con.execute('insert into Mods(ScannedFileRowId,ModId,Version) values(?,?,?)',(i,guid,int(m.get('version'))))
     return twins.pr.fixture_group(db,mods)
 setup=twins.separate_setup
+_base_seat=twins.Seat
+
+class ProfileSeat(_base_seat):
+    """One full recheck after a private mod catalog rescan. Never retry game creation."""
+    def driver(self, frontend):
+        import subprocess
+        try:
+            return super().driver(frontend)
+        except subprocess.CalledProcessError as exc:
+            receipt=self.folder/'failure.json'
+            if (not frontend or exc.returncode!=3 or not receipt.is_file()
+                    or (self.folder/'step-10001.json').exists()
+                    or json.loads(receipt.read_text("utf8")).get('message')!=
+                       "XP1, XP2 and selected mod list did not settle"):
+                raise
+            prepare=self.folder/'prepare.lua'
+            original=prepare.read_text("utf8")
+            if "Network.HostGame" in original or "Modding.SetCurrentModGroup" not in original:
+                raise
+            # The requested group may have just been applied asynchronously.
+            # Preserve the first evidence, then reapply the identical allow-list.
+            previous=self.folder/'before-catalog-retry'
+            previous.mkdir()
+            for f in [receipt,self.folder/'frontend.log',*self.folder.glob('step-2????.json')]:
+                if f.is_file():
+                    f.rename(previous/f.name)
+            print(self.folder.name,"rechecking private catalog before host",flush=True)
+            return super().driver(True)
+
 def resident_limit(game):
     """Use a smaller private working set. Keep all shared guard thresholds intact."""
     import ctypes as ct
@@ -100,7 +130,7 @@ def verify(root):
     receipt=json.loads((root/'sync.json').read_text('utf8'))
     case=json.loads((root/'case.json').read_text('utf8'))
     assert receipt['synchronized'] and receipt['lua_errors']==[0,0] and receipt['research_traffic']
-    assert receipt['leaders']==case['leaders'] and qa in receipt['active']
+    assert receipt['leaders']==case['leaders'] and case.get('pack',qa) in receipt['active']
     audits=[]
     for side in 'AB':
         log=(root/side/'Lua.log').read_text('utf8',errors='replace').splitlines()
@@ -109,6 +139,7 @@ def verify(root):
         assert audit.order==(0,1) and audit.seeds==str(case['seed'])+':'+str(case['seed']-1)
         profiles=[line.split('[CCB_PROFILE]')[1].strip().split() for line in log if '[CCB_PROFILE]' in line]
         for slot,leader in enumerate(case['leaders']):
+            if case.get('pack'): continue
             i=leaders.index(leader)
             match,=[a for a in profiles if a[0]==str(slot)]
             assert match[1:5]==[leader,'configured',str(int(i<2)),str(int(i in (1,2)))],match
@@ -139,15 +170,22 @@ def fixture(script,seed,map_script,size,band,spacing):
 def run(seed,pair,map_script,size,band,spacing):
     def configure(script,group):
         return setup(fixture(script,seed,map_script,size,band,spacing),group)
+    twins.Seat=ProfileSeat
     twins.enable_selected=stage
     twins.twin_guard.limit_resident=resident_limit
     twins.separate_setup=configure
     args=['--lan-sync','--lean-render','--plugin','--loader','1.5.5','--profile','background','--tick','150','--leaders',*pair]
     for guid in [*ids.values(),beta,qa]:args+=['--mod',guid]
+    if pack:args+=['--lan-scenario',str(here/'lan_map_turns')]
     opts=twins.parse(args)
     case=dict(seed=seed,game_seed=seed-1,leaders=pair,script=map_script,size=size,band=band,spacing=spacing,
         sql=hashlib.sha256(profile_sql()).hexdigest(),minimum=resource_minimum,
         compensation=hashlib.sha256((proj/'Data/BBS Maps/Utility/CCB_RegionalCompensation.lua').read_bytes()).hexdigest())
+    if pack:
+        case['pack']=qa
+        case['advance']=2
+        from ccb_seed_report import expected_profiles
+        case['profiles']=expected_profiles(profile_sql(),pair)
     rc=twins.run(opts)
     root=opts.run_root
     if root.exists():(root/'case.json').write_text(json.dumps(case,indent=2),'utf8')
@@ -156,6 +194,7 @@ def run(seed,pair,map_script,size,band,spacing):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--verify',type=Path)
+    parser.add_argument('--pack',type=Path,help='trusted local external profile pack')
     parser.add_argument('--cache-run',type=Path)
     parser.add_argument('--seeds',nargs='+',type=int)
     parser.add_argument('--map',default='Pangaea.lua',choices=['Pangaea.lua','Archipelago_XP2.lua','Continents.lua','Highlands_XP2.lua','InlandSea.lua','Island_Plates.lua','Terra.lua','Seven_Seas.lua'])
@@ -166,6 +205,12 @@ if __name__=='__main__':
     parser.add_argument('--pair',choices=['cold','reverse','other','matrix'],default='cold')
     a=parser.parse_args()
     resource_minimum=a.minimum
+    if a.pack:
+        pack=a.pack.resolve()
+        manifest,=pack.glob('*.modinfo')
+        qa=ET.parse(manifest).getroot().get('id')
+        from build_binding_pack import GUID
+        if qa!=GUID or a.minimum!=1:parser.error('expected unmodified leader pack')
     if a.cache_run:
         assert (a.cache_run/'background/restored.json').is_file()
         profile=Path(json.loads((a.cache_run/'A/profile-location.json').read_text())['path'])

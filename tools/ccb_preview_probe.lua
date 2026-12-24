@@ -56,6 +56,27 @@ CCB_RegionalCompensation.Run = function(...)
     ResourceBuilder.CanHaveResource = old
     return result
 end
+-- Distinguish a lack of safe candidates from impossible player spacing.
+local calc= CivilizationAssignSpawn.CalculateTotalScores
+function CivilizationAssignSpawn:CalculateTotalScores(hexMap)
+    local result=calc(self,hexMap)
+    local valid, dry = 0,0
+    for _,cluster in ipairs(self.CentroidsScore or {}) do
+        for _,hex in ipairs(cluster.ValidTiles or {}) do
+            valid=valid+1
+            local found=false
+            for ring=1,3 do
+                for _,h in ipairs(hex.AllRing6Map[ring]) do
+                    if CCB_StartRules.Sea(h.Plot) then found=true;break end
+                end
+                if found then break end
+            end
+            if not found then dry=dry+1 end
+        end
+    end
+    print("[CCB_CANDIDATES]", self.CivilizationLeader, self.TotalValidTiles, valid, dry)
+    return result
+end
 -- loadtest drops most messages after 500 lines. Keep rule evidence only.
 SIM.printLog, SIM.printCount = {}, 0
 print = function(...)

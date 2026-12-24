@@ -94,7 +94,10 @@ def verify(root):
     receipt=ll.load(root/'single.json')
     if not ll.load(root/'background/restored.json')['restored'] or receipt['exit']['forced'] or receipt['exit']['exit_code']:
         raise ValueError('client did not exit cleanly')
-    if receipt['lua_errors'] or not REQUIRED.issubset(receipt['active']):
+    required=REQUIRED
+    if case.get('pack'):
+        required=REQUIRED.difference({'bbb41843-ef82-463f-81cd-5209e4fb40a1'})|{case['pack']}
+    if receipt['lua_errors'] or not required.issubset(receipt['active']):
         raise ValueError('runtime errors or missing packages')
     db=(root/'A/Database.log').read_text('utf8',errors='replace')
     if '[Gameplay] ERROR:' in db or '[Gameplay]: Passed Validation.' not in db: raise ValueError('gameplay database')
@@ -108,6 +111,13 @@ def verify(root):
         raise ValueError('profile mismatch')
     if audit.outcome[0] in ('target','within_tolerance') and any(p[-1]!='true' for p in profiles):
         raise ValueError('passed audit with unsatisfied terrain')
+    if case.get("pack") and audit.outcome[0] in ("target","within_tolerance"):
+        from ccb_seed_report import check_profile
+        for prof in profiles:
+            bound=[list(r[2:]) for r in audit.rules if r[:2]==("binding",prof[0])]
+            relaxed={r[3] for r in audit.rules if r[:2]==('resource_relaxation',prof[0])}
+            if not check_profile(prof,case['profiles'][prof[1]],bound,relaxed):
+                raise ValueError("resource check failed")
     result=dict(status=audit.outcome[0],mode='single',attempts=attempts,order=audit.order,edits=edits,topology=topology,
                 profiles=profiles,distance=distance(audit),rows=[r for r in audit.rules if r[0]!='edit'])
     pr.record(root/'ccb-result.json',result)
@@ -116,8 +126,16 @@ def verify(root):
 
 def run(case,turns):
     root=ll.RUNS/('qa-'+datetime.now().strftime('%Y%m%d-%H%M%S-')+uuid.uuid4().hex[:6])
+    required=REQUIRED
+    if lan.pack:
+        from ccb_seed_report import expected_profiles
+        import hashlib
+        case['pack']=lan.qa
+        case['sql']=hashlib.sha256(lan.profile_sql()).hexdigest()
+        case['profiles']=expected_profiles(lan.profile_sql(),case['leaders'])
+        required=REQUIRED.difference({'bbb41843-ef82-463f-81cd-5209e4fb40a1'})|{lan.qa}
     args=twins.parse(['--profile','background','--loader','1.5.5','--turns',str(turns)]
-                     +[v for guid in sorted(REQUIRED) for v in ('--mod',guid)])
+                     +[v for guid in sorted(required) for v in ('--mod',guid)])
     twins.enable_selected=private_stage
     twins.separate_setup=lambda script,group:selection(script,group,case)
     info=ll.preflight()
@@ -139,7 +157,7 @@ def run(case,turns):
         try:
             watch.start()
             try:
-                seat=twins.Seat(root/'A','127.0.0.2',args)
+                seat=lan.ProfileSeat(root/'A','127.0.0.2',args)
                 seats.append(seat)
                 seat.launch(watch)
                 seat.enter()
@@ -171,9 +189,28 @@ if __name__=='__main__':
     p.add_argument('--band',type=int,choices=(1,2,3),default=2)
     p.add_argument('--spacing',type=int,choices=[0,*range(6,16)],default=0)
     p.add_argument('--turns',type=int,default=2)
-    p.add_argument('--other',action='store_true')
+    p.add_argument('--pack',type=Path)
+    p.add_argument('--cache-run',type=Path)
+    roster=p.add_mutually_exclusive_group()
+    roster.add_argument('--other',action='store_true')
+    roster.add_argument('--leaders',nargs=2,metavar=('HUMAN','AI'),help='two distinct leader IDs from the external pack')
     a=p.parse_args()
     if a.verify: raise SystemExit(verify(a.verify))
+    if a.pack:
+        from build_binding_pack import GUID
+        lan.pack=a.pack.resolve()
+        manifest,=lan.pack.glob("*.modinfo")
+        lan.qa=lan.ET.parse(manifest).getroot().get("id")
+        if lan.qa!=GUID: p.error("unexpected pack")
+    if a.cache_run:
+        if not (a.cache_run/'background/restored.json').is_file():p.error('cache profile still active')
+        profile=Path(ll.load(a.cache_run/'A/profile-location.json')['path'])
+        if profile.resolve()!=profile or profile.parent!=lan.base.parents[1]/'tmp':p.error('invalid cache')
+        lan.cache=profile/twins.DOCS/'Mods'
+    if a.leaders:
+        import re
+        if not a.pack or len(set(a.leaders))!=2 or not all(re.fullmatch(r'LEADER_[A-Za-z0-9_]+',s) for s in a.leaders):
+            p.error('specify two distinct external leader IDs and --pack')
     if not a.run or not 2<=a.seed<=2147483647: p.error('explicit --run and valid seed required')
     raise SystemExit(run(dict(seed=a.seed,script=a.map,size=a.size,band=a.band,spacing=a.spacing,
-                              leaders=lan.leaders[2:] if a.other else lan.leaders[:2]),a.turns))
+                              leaders=a.leaders or (lan.leaders[2:] if a.other else lan.leaders[:2])),a.turns))

@@ -72,6 +72,30 @@ REQUIRED = {
     'bbb41843-ef82-463f-81cd-5209e4fb40a1',
 }
 
+def expected_profiles(sql,leaders):
+    import sqlite3
+    with sqlite3.connect(':memory:') as con:
+        schema=Path(__file__).resolve().parents[1]/"Gameplay/CCB_StartProfiles.sql"
+        con.executescript(schema.read_text('utf-8-sig')+sql.decode('utf-8-sig'))
+        result={}
+        for leader in leaders:
+            if not con.execute("SELECT 1 FROM CCB_StartProfiles WHERE Scope='LEADER' AND Subject=? AND ReplaceTerrain=1",(leader,)).fetchone():
+                raise ValueError('missing explicit profile '+leader)
+            rows=con.execute("SELECT RuleType,Target,Radius,Minimum,Core FROM CCB_StartConditions WHERE Scope='LEADER' AND Subject=? ORDER BY RuleID",(leader,)).fetchall()
+            result[leader]=dict(conditions=sum(r[0]!='RESOURCE' for r in rows),
+                resources=[list(r[1:]) for r in rows if r[0]=='RESOURCE'])
+        return result
+
+def check_profile(profile,expected,bound,relaxed):
+    resources=expected['resources']
+    if profile[2:5]!=['configured',str(expected['conditions']),str(len(resources))] or len(bound)!=len(resources):
+        raise ValueError('incorrect profile counts')
+    for row,(resource,radius,minimum,core) in zip(bound,resources):
+        if not core and resource in relaxed: minimum=0
+        if row[:2]!=[resource,str(radius)] or int(row[3])!=minimum or int(row[2])<minimum:
+            return False
+    return profile[6]=='true'
+
 def read_case(root):
     case=json.loads((root/'case.json').read_text('utf8'))
     sync=json.loads((root/'sync.json').read_text('utf8'))
@@ -79,7 +103,10 @@ def read_case(root):
         raise ValueError('incomplete gameplay evidence')
     if case['leaders']!=sync['leaders']:
         raise ValueError('unexpected roster')
-    if not REQUIRED.issubset(sync['active']):
+    required=REQUIRED
+    if case.get('pack'):
+        required=REQUIRED.difference({'bbb41843-ef82-463f-81cd-5209e4fb40a1'})|{case['pack']}
+    if not required.issubset(sync['active']):
         raise ValueError('incomplete CCB or QA package set')
     audits=[]
     profile_sets=[]
@@ -98,6 +125,14 @@ def read_case(root):
         raise ValueError('unexpected game or map seed/script')
     if a.order!=(0,1) or len(profile_sets[0])!=2:
         raise ValueError('unexpected seat order or missing profile evidence')
+    if case.get("advance"):
+        first=sync["turn"]
+        expected_turns=[f"{t},{a.starts['major',0]},{a.starts['major',1]}" for t in range(first,first+case['advance']+1)]
+        if sync.get("project")!=expected_turns[-1]:raise ValueError("peer turn proof missing")
+        for i,side in enumerate("AB"):
+            text=(root/side/"Lua.log").read_text("utf8",errors="replace")
+            receipts=[s.split("[CCB_LAN_TURN]")[1].split() for s in text.splitlines() if "[CCB_LAN_TURN]" in s]
+            if receipts!=[[str(i),r] for r in expected_turns]:raise ValueError("advance or starting plot mismatch")
     final,=[r for r in a.rules if r[0]=='final']
     info=dict(zip(final[2::2],final[3::2]))
     band=int(info['richness'])
@@ -118,23 +153,31 @@ def read_case(root):
         who,=[r for r in a.rules if r[:2]==('slot',str(slot))]
         if who[2]!=leader or prof[1:3]!=[leader,'configured']:
             raise ValueError('profile absent')
-        kind,terrain,resource={
-            'LEADER_MANSA_MUSA':('10','TERRAIN_DESERT',None),
-            'LEADER_MER_MANNERHEIM':('11','TERRAIN_TUNDRA','RESOURCE_DEER'),
-            'LEADER_AMBIORIX':('01',None,'RESOURCE_STONE'),
-            'LEADER_TRAJAN':('00',None,None)}[leader]
-        if ''.join(prof[3:5])!=kind:
-            raise ValueError('wrong profile')
         start=a.starts['major',slot]
         if start!=int(who[5])+a.width*int(who[6]):
             raise ValueError('different starting plot')
         bound=[r for r in a.rules if r[:2]==('binding',str(slot))]
-        minimum=case.get('minimum',1)
-        if resource and (len(bound)!=1 or bound[0][2:4]!=(resource,'3') or bound[0][5]!=str(minimum)):
-            raise ValueError('expected resource rule missing')
-        if not resource and bound:
-            raise ValueError('unexpected resource rule')
-        valid=prof[6]=='true' and (not terrain or prof[5] in (terrain,terrain+'_HILLS')) and (not resource or int(bound[0][4])>=minimum)
+        if case.get('pack'):
+            expected=case['profiles'][leader]
+            relaxed={r[3] for r in a.rules if r[:2]==('resource_relaxation',str(slot))}
+            valid=check_profile(prof,expected,[list(r[2:]) for r in bound],relaxed)
+            kind=''.join(str(int(int(n)>0)) for n in prof[3:5])
+            resource=','.join(r[2] for r in bound)
+            minimum=','.join(r[5] for r in bound)
+        else:
+            kind,terrain,resource={
+                'LEADER_MANSA_MUSA':('10','TERRAIN_DESERT',None),
+                'LEADER_MER_MANNERHEIM':('11','TERRAIN_TUNDRA','RESOURCE_DEER'),
+                'LEADER_AMBIORIX':('01',None,'RESOURCE_STONE'),
+                'LEADER_TRAJAN':('00',None,None)}[leader]
+            if ''.join(prof[3:5])!=kind:
+                raise ValueError('wrong profile')
+            minimum=case.get('minimum',1)
+            if resource and (len(bound)!=1 or bound[0][2:4]!=(resource,'3') or bound[0][5]!=str(minimum)):
+                raise ValueError('expected resource rule missing')
+            if not resource and bound:
+                raise ValueError('unexpected resource rule')
+            valid=prof[6]=='true' and (not terrain or prof[5] in (terrain,terrain+'_HILLS')) and (not resource or int(bound[0][4])>=minimum)
         resource_edits=sum(r[:2]==('edit',str(slot)) and r[4]=='true' for r in a.rules)
         for row in a.rules:
             if row[:2]!=('audit',str(slot)):continue
@@ -146,10 +189,10 @@ def read_case(root):
             if a.outcome[0]=='target' and any(fields[k]+1e-8<fields['target_'+k] for k in ('food','prod')):
                 raise ValueError('target status below the actual target')
             rows.append(dict(case=signature,run=root.name,seed=case['seed'],game=case['game_seed'],leader=leader,
-                seat=slot,terrain=prof[5],binding=bool(valid),resource=resource or '',count=bound[0][4] if bound else '',
+                seat=slot,terrain=prof[5],binding=bool(valid),resource=resource or '',count=','.join(r[4] for r in bound),
                 x=who[5],y=who[6],profile={'10':'A','01':'B','11':'AB','00':'none'}[kind],
                 minimum=minimum if resource else '',resource_edits=resource_edits,
-                order='>'.join(map(str,a.order)),research=sync['research_traffic'],turn=sync['turn'],
+                order='>'.join(map(str,a.order)),research=sync['research_traffic'],turn=sync['turn'],end_turn=sync['turn']+case.get('advance',0),
                 zone='R1-3' if row[3]=='1' else 'R4-6',before=meets('before_'),after=meets(''),
                 **fields,edits=who[10],budget=who[12],status=a.outcome[0],plots=a.width*a.height,
                 map_script=a.map_script,width=a.width,height=a.height,band=band,spacing=spacing,
