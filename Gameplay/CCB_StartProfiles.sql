@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS CCB_StartConditions (
     Subject TEXT NOT NULL,
     RuleID TEXT NOT NULL,
     RuleType TEXT NOT NULL CHECK (RuleType IN (
-        'TERRAIN', 'FEATURE', 'COAST', 'RIVER', 'FRESH_WATER', 'CONTINENT_SPLIT', 'RESOURCE'
+        'TERRAIN', 'FEATURE', 'COAST', 'RIVER', 'FRESH_WATER', 'CONTINENT_SPLIT', 'RESOURCE', 'ANY', 'AVOID', 'SPECIAL'
     )),
     Target TEXT NOT NULL DEFAULT '',
     Radius INTEGER NOT NULL DEFAULT 0 CHECK (Radius BETWEEN 0 AND 6),
@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS CCB_StartConditions (
     RelaxTarget TEXT,
     PRIMARY KEY (Scope, Subject, RuleID),
     FOREIGN KEY (Scope, Subject) REFERENCES CCB_StartProfiles (Scope, Subject) ON DELETE CASCADE,
-    CHECK (RuleType NOT IN ('TERRAIN', 'FEATURE', 'RESOURCE') OR Target <> ''),
+    CHECK (RuleType NOT IN ('TERRAIN', 'FEATURE', 'RESOURCE', 'ANY', 'AVOID', 'SPECIAL') OR Target <> ''),
     CHECK (RuleType <> 'RESOURCE' OR Radius > 0),
     CHECK (RuleType <> 'CONTINENT_SPLIT' OR (Radius > 0 AND Minimum = 1)),
     CHECK (RelaxTarget IS NULL OR (RuleType IN ('TERRAIN', 'FEATURE') AND RelaxTarget <> '')),

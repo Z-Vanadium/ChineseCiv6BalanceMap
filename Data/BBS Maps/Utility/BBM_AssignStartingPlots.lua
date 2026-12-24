@@ -349,6 +349,28 @@ function BBM_AssignStartingPlots.Create(args)
             BBS_Success, maxMeanScoreIndex = choosePlacement()
         end
     end
+    if not BBS_Success then
+        local r=CCB_StartRules
+        for _,civ in ipairs(BBM_Civilisations) do
+            local profile=r.Profile(civ.CivilizationLeader,civ.CivilizationName)
+            for _,rule in ipairs(profile and profile.conditions or {}) do
+                if r.Preparable(rule) and civ.TotalValidTiles==0 then r.tryDry=true end
+            end
+        end
+        if r.tryDry then
+            print("[CCB_RULES] attempt_local_desert")
+            BBM_HexMap.RTSContinentSetup={}
+            for _,civ in ipairs(BBM_Civilisations) do
+                civ.CentroidsScore={}
+                civ.TeamerSide=""
+                civ.TeamerContinentId=nil
+                civ:CalculateTotalScores(BBM_HexMap)
+            end
+            sortPlacementOrder()
+            BBS_Success,maxMeanScoreIndex=choosePlacement()
+            r.tryDry=false
+        end
+    end
     if BBS_Success then
         print("Selected try max score = "..tostring(maxMeanScoreIndex))
         if isTeamer then
@@ -385,6 +407,9 @@ function BBM_AssignStartingPlots.Create(args)
         Game:SetProperty("BBM_ACTUALMINDIST", closestDist)
         _Debug("BBM_ACTUALMINDIST = ", closestDist)
         _Debug("BBM_ACTUALMINDIST GameProperty = ", Game:GetProperty("BBM_ACTUALMINDIST"))
+        for _,civ in ipairs(BBM_Civilisations) do
+            if civ.StartingHex then CCB_StartRules.ReserveSite(civ) end
+        end
         print("Start BalanceMap",  os.date("%c"))
         BalanceMap(BBM_HexMap);
 

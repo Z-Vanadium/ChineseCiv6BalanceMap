@@ -104,22 +104,32 @@ local function deficit(measured, tolerance)
     end
     return gap
 end
+-- A group uses the largest single-species count. Never pool different types.
 local function countResource(player, requirement, radius)
-    local id, count = index("Resources", requirement.type), 0
-    if not id then return 0 end
-    for _, p in ipairs(player.plots) do
-        if distance(player.start, p) <= radius and p:GetResourceType() == id then
-            count = count + 1
+    local ids, counts, best = requirement.ids, {}, 0
+    if not ids then
+        ids = {}
+        for _, name in ipairs(requirement.choices or {requirement.type}) do
+            local id = index("Resources",name)
+            if id then ids[id] = true end
+        end
+        requirement.ids = ids
+    end
+    local function add(p)
+        local id = p:GetResourceType()
+        if ids[id] and distance(player.start,p)<=radius then
+            counts[id] = (counts[id] or 0)+1
+            best = math.max(best, counts[id])
         end
     end
-    -- Water is excluded from shared natural yield, but a maritime binding can use it.
-    for _, p in ipairs(player.nearby) do
-        if p:IsWater() and not p:IsImpassable() and distance(player.start, p) <= radius and
-            p:GetResourceType() == id then count = count + 1 end
+    if not requirement.sea then
+        for _,p in ipairs(player.plots) do add(p) end
     end
-    return count
+    for _,p in ipairs(player.nearby) do
+        if p:IsWater() and not p:IsImpassable() and (not requirement.sea or R.Sea(p)) then add(p) end
+    end
+    return best
 end
-
 local function resourceRequirement(player, requirement)
     return R.Requirement(requirement, player.relaxedResources[requirement] or 0)
 end
@@ -223,7 +233,14 @@ end
 
 -- A trial is atomic, including resource prerequisite changes. Rejected edits restore exactly.
 local function attempt(ctx, owner, p, mutation, binding)
-    if owner.edits + mutation.cost > owner.budget or not mutable(ctx, p) then return false end
+    if owner.edits + mutation.cost > owner.budget then return false end
+    if mutation.retain then
+        -- Terrain-only, preserving the original resource, quantity and feature.
+        -- A retained resource never becomes spendable by another player.
+        if not mutation.terrain or mutation.resource or mutation.feature or ctx.locked[p:GetIndex()]
+            or p:IsNaturalWonder() or p:IsWater() or p:IsImpassable() or p:GetResourceType()==-1
+            or not GameInfo.Resources[p:GetResourceType()] then return false end
+    elseif not mutable(ctx,p) then return false end
     if usesLastHarbor(ctx, p, mutation.terrain) then return false end
     local topology = mutation.terrain and convertible(p)
     local shore, continent, continentChanged
@@ -350,6 +367,8 @@ local function attempt(ctx, owner, p, mutation, binding)
         end
         if binding then
             if countResource(owner, binding, bindingRadius) <= bindingBefore then legal = false end
+        elseif mutation.prepare then
+            if not R.AcceptTerrain(owner.civ,owner.civ.StartingHex) then legal=false end
         elseif deficit(ownerAfter, 0) >= deficit(ownerBefore, 0) - EPSILON then
             legal = false
         end
@@ -363,7 +382,7 @@ local function attempt(ctx, owner, p, mutation, binding)
         return false
     end
     owner.edits = owner.edits + mutation.cost
-    ctx.edited[p:GetIndex()] = true
+    if not mutation.retain then ctx.edited[p:GetIndex()] = true end
     ctx.topologyChanged = ctx.topologyChanged or topology == true
     ctx.changes[#ctx.changes + 1] = { player = owner.id, plot = p:GetIndex(), before = old,
         after = snapshot(p), binding = binding ~= nil, cost = mutation.cost, topology = topology == true }
@@ -416,56 +435,60 @@ local function resourceFeatures(ctx, name)
 end
 
 local function supplementResource(ctx, player, req)
-    local id = index("Resources", req.type)
-    if not id then return end
-    local radius, minimum = resourceRequirement(player, req)
-    while countResource(player, req, radius) < minimum and player.edits < player.budget do
+    local radius, minimum = resourceRequirement(player,req)
+    local choices = req.choices or {req.type}
+    local function place(phase,name,id)
+        for _,p in ipairs(phase == 1 and player.nearby or phase == 2 and player.plots or player.nearby) do
+            if distance(player.start,p)<=radius and mutable(ctx,p) and (not req.sea or R.Sea(p)) then
+                if phase==1 then
+                    if (ctx.edited[p:GetIndex()] or ResourceBuilder.CanHaveResource(p,id))
+                        and attempt(ctx,player,p,{resource=id,cost=1},req) then return true end
+                elseif phase==2 and p:GetFeatureType()==-1 then
+                    for _,f in ipairs(resourceFeatures(ctx,name)) do
+                        if TerrainBuilder.CanHaveFeature(p,f)
+                            and attempt(ctx,player,p,{feature=f,resource=id,cost=2},req) then return true end
+                    end
+                elseif phase==3 and convertible(p) then
+                    for _,form in ipairs(LAND_FORMS) do
+                        local terrain=index("Terrains",form)
+                        if attempt(ctx,player,p,{terrain=terrain,resource=id,cost=2},req) then return true end
+                        for _,f in ipairs(resourceFeatures(ctx,name)) do
+                            if attempt(ctx,player,p,{terrain=terrain,feature=f,resource=id,cost=3},req) then return true end
+                        end
+                    end
+                end
+            end
+        end
+        return false
+    end
+    while countResource(player,req,radius)<minimum and player.edits<player.budget do
         local changed = false
-        for _, p in ipairs(player.plots) do
-            if distance(player.start, p) <= radius and
-                (ctx.edited[p:GetIndex()] or ResourceBuilder.CanHaveResource(p, id)) and
-                attempt(ctx, player, p, { resource = id, cost = 1 }, req) then
-                changed = true; break
+        local offset = #choices>1 and randomStart(choices,"CCB binding group") or 0
+        for phase=1,(req.sea and 1 or 3) do
+            for i=1,#choices do
+                local name = choices[(i+offset-1)%#choices+1]
+                local id=index("Resources",name)
+                if id and place(phase,name,id) then changed=true; break end
             end
-        end
-        if not changed then
-            for _, p in ipairs(player.plots) do
-                if distance(player.start, p) <= radius and p:GetFeatureType() == -1 then
-                    for _, f in ipairs(resourceFeatures(ctx, req.type)) do
-                        if TerrainBuilder.CanHaveFeature(p, f) and
-                            attempt(ctx, player, p, { feature = f, resource = id, cost = 2 }, req) then
-                            changed = true; break
-                        end
-                    end
-                end
-                if changed then break end
-            end
-        end
-        if not changed then
-            for _, p in ipairs(player.nearby) do
-                if distance(player.start, p) <= radius and mutable(ctx, p) and convertible(p) then
-                    if p:IsWater() and p:GetResourceType() == -1 and ResourceBuilder.CanHaveResource(p, id) then
-                        changed = attempt(ctx, player, p, { resource = id, cost = 1 }, req)
-                    end
-                    if not changed then
-                        for _, name in ipairs(LAND_FORMS) do
-                            local terrain = index("Terrains", name)
-                            changed = attempt(ctx, player, p, { terrain = terrain, resource = id, cost = 2 }, req)
-                            if not changed then
-                                for _, f in ipairs(resourceFeatures(ctx, req.type)) do
-                                    if attempt(ctx, player, p, { terrain = terrain, feature = f, resource = id, cost = 3 }, req) then
-                                        changed = true; break
-                                    end
-                                end
-                            end
-                            if changed then break end
-                        end
-                    end
-                end
-                if changed then break end
-            end
+            if changed then break end
         end
         if not changed then return end
+    end
+end
+
+local function prepareSite(ctx,player)
+    for _,rule in ipairs(player.profile and player.profile.conditions or {}) do
+        if R.Preparable(rule) and not R.AcceptTerrain(player.civ,player.civ.StartingHex) then
+            local terrain=index("Terrains","TERRAIN_DESERT_HILLS")
+            for i=#player.plots,1,-1 do
+                local p=player.plots[i]
+                if distance(player.start,p)<=rule.radius and R.DrySite(p)
+                    and attempt(ctx,player,p,{terrain=terrain,cost=1,prepare=true}) then
+                    print("[CCB_PROFILE_PREPARED]",player.id,p:GetIndex(),rule.type)
+                    return
+                end
+            end
+        end
     end
 end
 
@@ -495,6 +518,29 @@ local function enrich(ctx, player)
             end
         end
         local scarce = need > player.budget - player.edits
+        -- Preserve the scarcer yield when available edits can barely fill that
+        -- deficit. A cold hill gains food on grass hills without spending prod.
+        local foodNeed=0
+        for z,m in ipairs(measured) do
+            foodNeed=foodNeed+math.ceil(math.max(0,target(z).food-R.Tolerance-m.food-EPSILON)*m.count)
+        end
+        local foodUrgent=belowFloor and foodNeed>=player.budget-player.edits-1
+        -- Improve both yields on a single plot first, keeping woodland intact.
+        if foodUrgent then
+            for i=1,#player.plots do
+                local p=player.plots[(i+offset-1)%#player.plots+1]
+                local z=distance(player.start,p)<=3 and 1 or 2
+                local m,t=measured[z],target(z)
+                local name=typeName("Terrains",p:GetTerrainType())
+                if m.food+EPSILON<t.food-R.Tolerance and m.prod+EPSILON<t.prod-R.Tolerance
+                    and (name=="TERRAIN_TUNDRA" or name=="TERRAIN_SNOW")
+                    and (p:GetFeatureType()==-1 or p:GetFeatureType()==forest)
+                    and attempt(ctx,player,p,{terrain=index("Terrains","TERRAIN_GRASS_HILLS"),
+                        cost=1,retain=p:GetResourceType()~=-1 and not ctx.edited[p:GetIndex()]}) then
+                    changed=true;break
+                end
+            end
+        end
         -- In a food-rich zone a grass flat can recover two production in a
         -- single edit. Do not trade away the food floor or disturb resources.
         local function tradeFoodForProduction(allowHills)
@@ -517,7 +563,7 @@ local function enrich(ctx, player)
             end
             return false
         end
-        if scarce then
+        if scarce and not changed then
             for z, m in ipairs(measured) do
                 local food = target(z).food - R.Tolerance - m.food
                 local prod = target(z).prod - R.Tolerance - m.prod
@@ -527,10 +573,11 @@ local function enrich(ctx, player)
                         if (distance(player.start, p) <= 3 and 1 or 2) == z and mutable(ctx,p)
                             and p:GetFeatureType() == -1 and p:GetResourceType() == -1 then
                             local name = typeName("Terrains", p:GetTerrainType())
-                            if name == "TERRAIN_DESERT" or name == "TERRAIN_SNOW"
+                            if (foodUrgent and food>EPSILON and (name=="TERRAIN_TUNDRA_HILLS" or name=="TERRAIN_PLAINS"))
+                                or name == "TERRAIN_DESERT" or name == "TERRAIN_SNOW"
                                 or name == "TERRAIN_TUNDRA" or name == "TERRAIN_DESERT_HILLS"
                                 or name == "TERRAIN_SNOW_HILLS" then
-                                local form = food > prod and "TERRAIN_GRASS_HILLS" or "TERRAIN_PLAINS_HILLS"
+                                local form = (food > prod or (foodUrgent and food>EPSILON)) and "TERRAIN_GRASS_HILLS" or "TERRAIN_PLAINS_HILLS"
                                 if attempt(ctx, player, p, {terrain=index("Terrains",form),cost=1}) then
                                     changed = true; break
                                 end
@@ -542,6 +589,29 @@ local function enrich(ctx, player)
             end
             if not changed then changed = tradeFoodForProduction(false) end
         end
+        -- Low-output deposits can leave no bare plots in a desert start.
+        -- Try legal terrain changes under them before converting a mountain or coast.
+        local function retainDeposit()
+            for i=1,#player.plots do
+                local p=player.plots[(i+offset-1)%#player.plots+1]
+                local z=distance(player.start,p)<=3 and 1 or 2
+                if needsZone(z) and p:GetResourceType()~=-1 and p:GetFeatureType()==-1
+                    and not ctx.edited[p:GetIndex()] and not ctx.locked[p:GetIndex()] then
+                    local m,t=measured[z],target(z)
+                    local first=m.prod+EPSILON<t.prod-R.Tolerance and 1 or 2
+                    for j=0,1 do
+                        local name=LAND_FORMS[j==0 and first or 3-first]
+                        local terrain=index("Terrains",name)
+                        if terrain and terrain~=p:GetTerrainType()
+                            and attempt(ctx,player,p,{terrain=terrain,cost=1,retain=true}) then
+                            return true
+                        end
+                    end
+                end
+            end
+            return false
+        end
+        if not changed and belowFloor and scarce then changed = retainDeposit() end
         for i = 1, #player.plots do
             if changed then break end
             local p = player.plots[(i + offset - 1) % #player.plots + 1]
@@ -549,7 +619,9 @@ local function enrich(ctx, player)
             local t, m = target(z), measured[z]
             if mutable(ctx, p) and needsZone(z) then
                 local options = {}
-                for _, group in ipairs({ FOOD_RESOURCES, PROD_RESOURCES }) do
+                local groups={FOOD_RESOURCES,PROD_RESOURCES}
+                if foodUrgent and m.food+EPSILON<t.food-R.Tolerance then groups={FOOD_RESOURCES} end
+                for _, group in ipairs(groups) do
                     for _, name in ipairs(group) do
                         local id = index("Resources", name)
                         if id and (p:GetResourceType() ~= -1 or ResourceBuilder.CanHaveResource(p, id)) then
@@ -557,7 +629,8 @@ local function enrich(ctx, player)
                         end
                     end
                 end
-                if forest and p:GetFeatureType() == -1 and TerrainBuilder.CanHaveFeature(p, forest) then
+                if not (foodUrgent and m.food+EPSILON<t.food-R.Tolerance)
+                    and forest and p:GetFeatureType() == -1 and TerrainBuilder.CanHaveFeature(p, forest) then
                     options[#options + 1] = { feature = forest, cost = 1 }
                 end
                 if marsh and p:GetFeatureType() == -1 and TerrainBuilder.CanHaveFeature(p, marsh) then
@@ -608,7 +681,30 @@ local function enrich(ctx, player)
                 end
             end
         end
+        if not changed and belowFloor and player.civ.IsDeepTundra then
+            -- Deep tundra has a strict cap on warm land. Prefer sheep on cold
+            -- hills, then native forest food, before reaching for coastal land.
+            for _,name in ipairs({"RESOURCE_SHEEP","RESOURCE_FURS","RESOURCE_SALT"}) do
+                local id=index("Resources",name)
+                if id then
+                    for i=1,#player.plots do
+                        local p=player.plots[(i+offset-1)%#player.plots+1]
+                        local t=typeName("Terrains",p:GetTerrainType())
+                        if distance(player.start,p)<=3 and measured[1].food+EPSILON<target(1).food-R.Tolerance
+                            and (t=="TERRAIN_TUNDRA" or t=="TERRAIN_TUNDRA_HILLS"
+                                or (name=="RESOURCE_FURS" and p:GetFeatureType()==forest))
+                            and mutable(ctx,p) and p:GetResourceType()==-1 then
+                            local hills=name=="RESOURCE_SHEEP" and t=="TERRAIN_TUNDRA"
+                            if attempt(ctx,player,p,{terrain=hills and index("Terrains","TERRAIN_TUNDRA_HILLS") or nil,
+                                resource=id,cost=hills and 2 or 1}) then changed=true;break end
+                        end
+                    end
+                end
+                if changed then break end
+            end
+        end
         if not changed then changed = tradeFoodForProduction(true) end
+        if not changed and belowFloor and not scarce then changed = retainDeposit() end
         if not changed then
             local nearbyOffset = randomStart(player.nearby, "CCB terrain fallback")
             for i = 1, #player.nearby do
@@ -695,6 +791,14 @@ function C.Run(hexMap, civs, placementError)
                 start = civ.StartingHex.Plot, profile = profile, edits = 0, unmet = {}, relaxedResources = {} }
             p.plots = reachable(p.start)
             p.nearby = nearby(p.start)
+            -- BBM may have modified a selected tile during post-placement balancing.
+            -- Re-evaluate before locking terrain, allowing only configured secondary rules.
+            for _,rule in ipairs(profile and profile.conditions or {}) do
+                if rule.relaxAt and not R.TestCondition(civ.StartingHex,rule,civ.CCBRelaxation or 0) then
+                    civ.CCBRelaxation=math.max(civ.CCBRelaxation or 0,rule.relaxAt)
+                    print("[CCB_RULES] placement_relaxation",p.id,rule.relaxAt,rule.kind,rule.type,"after_balancing")
+                end
+            end
             ctx.players[#ctx.players + 1] = p
         elseif not civ.CCBIsSpectator and civ.CivilizationLeader ~= "LEADER_SPECTATOR" then
             ctx.ok = false
@@ -744,8 +848,11 @@ function C.Run(hexMap, civs, placementError)
         local rate = R.Bands[R.Richness].editsPerTile or R.EditsPerTile
         player.baseBudget = math.min(R.MaxEdits, math.max(R.MinBudget, math.ceil(#player.plots * rate)))
         player.budget = player.baseBudget + R.AdditionalEdits
-        for _, req in ipairs(player.profile and player.profile.resources or {}) do
-            supplementResource(ctx, player, req)
+        prepareSite(ctx,player)
+        for _, core in ipairs({true,false}) do
+            for _, req in ipairs(player.profile and player.profile.resources or {}) do
+                if (req.core ~= false) == core then supplementResource(ctx,player,req) end
+            end
         end
         for _, step in ipairs(R.RelaxationSteps) do
             for _, req in ipairs(player.profile and player.profile.resources or {}) do
@@ -757,6 +864,7 @@ function C.Run(hexMap, civs, placementError)
             end
         end
         enrich(ctx, player)
+        prepareSite(ctx,player)
     end
     if ctx.topologyChanged then
         AreaBuilder.Recalculate()
@@ -787,6 +895,12 @@ function C.Run(hexMap, civs, placementError)
             player.unmet[#player.unmet + 1] = player.edits >= player.budget and "richness_budget_exhausted" or "richness_legal_space_exhausted"
         elseif ctx.status == "target" and deficit(player.after, 0) > EPSILON then
             ctx.status = "within_tolerance"
+        end
+        for _,rule in ipairs(player.profile and player.profile.conditions or {}) do
+            local original=R.TestCondition(player.civ.StartingHex,rule,0)
+            local effective=R.TestCondition(player.civ.StartingHex,rule,player.civ.CCBRelaxation or 0)
+            logRule("condition",player.id,rule.kind,rule.type=="" and "-" or rule.type,rule.radius,rule.minimum,
+                rule.core and "T1" or "T2",original,effective)
         end
         local terrainOK = R.AcceptTerrain(player.civ, player.civ.StartingHex)
         if not terrainOK then player.unmet[#player.unmet + 1] = "terrain_binding" end

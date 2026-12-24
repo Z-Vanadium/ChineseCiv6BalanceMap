@@ -474,6 +474,7 @@ function Hex:IsHill()
 end
 
 function Hex:SetTaggedAsMinimum(bool)
+    if self.CCBReservedSite and not bool then return end
     self.IsTaggedAsMinimum = bool;
     _Debug("SetTaggedAsMinimum : ", bool, self:PrintXY())
 end
@@ -2077,6 +2078,7 @@ end
 -- Resources
 ---------------------------------------
 function HexMap:TerraformSetResource(hex, resourceId, forced)
+    if hex and hex.CCBReservedSite then return false end
     --and ResourceBuilder.CanHaveResource(hex.Plot, resourceId)
     if hex.Plot ~= nil  then
         if resourceId == g_RESOURCE_NONE then

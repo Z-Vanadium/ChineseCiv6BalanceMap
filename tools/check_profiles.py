@@ -135,7 +135,7 @@ def conflicts(rules, stage):
         minimum = r["RelaxMinimum"] if relax else r["Minimum"]
         kind = r["RuleType"]
         target = (r["RelaxTarget"] if relax else None) or r["Target"]
-        if not minimum:
+        if not minimum or kind in ("AVOID","SPECIAL","ANY"):
             continue
         for ring in range(radius, 7):
             items = needs[kind, ring]
@@ -197,7 +197,26 @@ def check(paths, roster=None, gameplay=None):
             for name in NUMBERS:
                 if r[name] is not None and not isinstance(r[name], int):
                     out.errors.append(f"{where} {name} 须为整数")
-            if kind in ("TERRAIN", "FEATURE", "RESOURCE"):
+            if kind in ("ANY","AVOID","RESOURCE"):
+                names = r["Target"]
+                if kind=="RESOURCE" and names.startswith("SEA:"):
+                    names=names[4:]
+                items=names.split("|")
+                if len(set(items))!=len(items):
+                    out.errors.append(f"{where} 同组重复 ID")
+                for item in items:
+                    if kind=="RESOURCE":
+                        check_id(where,"RESOURCE",item)
+                    elif item not in ("HILLS","MOUNTAIN","SEA"):
+                        prefix=item.partition("_")[0]
+                        if prefix not in ("TERRAIN","FEATURE"):
+                            out.errors.append(f"{where} 未知地块 {item}")
+                        else:
+                            check_id(where,prefix,item)
+            elif kind=="SPECIAL":
+                if r["Target"] not in ("SALTY","DEEP_TUNDRA","INLAND","TUNDRA_EDGE","HOLY_COAST","CLEAR","WOODS"):
+                    out.errors.append(f"{where} 未知特殊规则")
+            elif kind in ("TERRAIN", "FEATURE"):
                 check_id(where, kind, r["Target"])
                 if r["RelaxTarget"] is not None:
                     check_id(where + " RelaxTarget", kind, r["RelaxTarget"])

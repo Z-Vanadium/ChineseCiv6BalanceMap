@@ -10,7 +10,7 @@ PLOT_FIELDS = ("terrain", "feature", "resource", "quantity", "continent", "river
 PASS_STATES = {"target", "within_tolerance"}
 YIELD_FIELDS = ("tiles", "food", "prod", "target_food", "target_prod", "floor_food", "floor_prod",
                 "before_tiles", "before_food", "before_prod")
-RULE_MARKERS = {"slot", "audit", "binding", "edit", "overlap", "placement_error",
+RULE_MARKERS = {"condition", "slot", "audit", "binding", "edit", "overlap", "placement_error",
                 "missing_start", "resource_relaxation", "final", "order_unverified"}
 
 

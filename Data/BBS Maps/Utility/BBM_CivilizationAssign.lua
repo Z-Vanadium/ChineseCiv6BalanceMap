@@ -47,6 +47,15 @@ end
 function CivilizationAssignSpawn:GetBiases()
     local biases = {};
     local profile = CCB_StartRules.Profile(self.CivilizationLeader, self.CivilizationName)
+    for _,rule in ipairs(profile and profile.conditions or {}) do
+        if rule.kind=="SPECIAL" then
+            if rule.type=="SALTY" then self.IsSaltyBias=true end
+            if rule.type=="INLAND" then self.IsHydrophobicBias=true end
+            if rule.type=="DEEP_TUNDRA" then self.IsDeepTundra=true end
+        elseif rule.kind=="COAST" and rule.core and rule.radius==0 then
+            self.IsCoastalBias=true
+        end
+    end
     local xp2 = GameInfo.Leaders_XP2[self.CivilizationLeader]
     if (not profile or profile.replaceTerrain == false) and xp2 and xp2.OceanStart == true then
         --self.IsOceanBias = true;
@@ -739,7 +748,7 @@ function CivilizationAssignSpawn:ComputeHexScoreCiv(hex)
     end
     _Debug(hex:PrintXY(), " Score = ", baseScore, " BiasScore = ", totalBiasScore, " PeninsulaScore = ", peninsulaScore, " TundraScore = ", tundraScore, " - FloodMalus = ", floodMalus, hex.TundraScore, math.floor(score + 0.5), os.date("%c"))
 
-    return math.floor(score + 0.5);
+    return math.floor(score + CCB_StartRules.Score(self,hex) + 0.5);
 end
 
 function CivilizationAssignSpawn:ComputeHexScoreBiasCiv(hex)
