@@ -174,7 +174,7 @@ def run(seed,pair,map_script,size,band,spacing):
     twins.enable_selected=stage
     twins.twin_guard.limit_resident=resident_limit
     twins.separate_setup=configure
-    args=['--lan-sync','--lean-render','--plugin','--loader','1.5.5','--profile','background','--tick','150','--leaders',*pair]
+    args=['--lan-sync','--quiet-lobby','--plugin','--loader','1.5.5','--profile','background','--tick','150','--leaders',*pair]
     for guid in [*ids.values(),beta,qa]:args+=['--mod',guid]
     if pack:args+=['--lan-scenario',str(here/'lan_map_turns')]
     opts=twins.parse(args)
