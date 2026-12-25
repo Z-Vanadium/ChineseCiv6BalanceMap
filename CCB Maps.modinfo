@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<Mod id="45bd7c77-20d1-4e96-9c89-5dbb22835c43" version="1">
+<Mod id="8af4fe8e-5406-7d72-d9d6-a8f5d1b66e10" version="1300">
 <!-- <Mod id="8af4fe8e-5406-7d72-0000-a8f5d1b66e10" version="1200"> -->
     <Properties>
-        <Name>CCB 地图 · 领袖富饶开发原型</Name>
-        <Version>1</Version>
+        <Name>CCB 地图 Beta 1.3</Name>
+        <Version>1300</Version>
         <Description>LOC_BBM_DESCRIPTION</Description>
         <Created>1</Created>
-        <Teaser>中国信息时代特色地图模组，取代BBM。</Teaser>
+        <Teaser>CCB 地图 1.3 测试版，重构领袖出生绑定与六环补偿。</Teaser>
         <Authors>@Bilibili我叫煎包</Authors>
         <SpecialThanks>BBM 制作组</SpecialThanks>
         <CompatibleVersions>1.2,2.0</CompatibleVersions>
@@ -14,10 +14,8 @@
 
     <LocalizedText>
         <Text id="LOC_BBM_DESCRIPTION">
-            <en_US>Balanced spawn placement location and yields.[NEWLINE][NEWLINE]Taking account for civilization
-                biases.[NEWLINE][NEWLINE]Ensure minimum yields around start location.[NEWLINE][NEWLINE]Ensure having
-                enough space to settle around starting location.
-            </en_US>
+            <en_US>CCB Maps 1.3 Beta for Gathering Storm. Supports external leader start profiles and balances food and production within six tiles of each start.</en_US>
+            <zh_Hans_CN>CCB 地图 1.3 测试版，适用于风云变幻规则集。支持外部领袖出生档案，按出生点六环内的粮锤情况补偿地块。</zh_Hans_CN>
             <fr_FR>Mod d'équilibrage de placement et des rendements des emplacements de départ.[NEWLINE][NEWLINE]Prise
                 en compte des préférences des civilisations.[NEWLINE][NEWLINE]Assure un minimum de rendements sur les
                 cases proches du départ.[NEWLINE][NEWLINE]Assure suffisamment d'espace pour poser d'autres villes
