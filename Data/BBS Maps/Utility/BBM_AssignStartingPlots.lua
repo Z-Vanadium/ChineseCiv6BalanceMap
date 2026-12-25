@@ -39,6 +39,73 @@ function ___Debug(...)
 end
 
 ------------------------------------------------------------- BBS ----------------------------
+-- When the usual greedy attempts leave an FFA player stranded, search only
+-- BBM-approved, bias-valid candidates. No map writes, RNG draws or team changes
+-- during the search. Resolve equal scores by plot ID on every peer.
+function BBM_AssignStartingPlots.FindCompatibleStarts(civs, map)
+    local domains, used, picks = {}, {}, {}
+    for _, civ in ipairs(civs) do
+        if civ.CivilizationLeader ~= BBS_LEADER_TYPE_SPECTATOR then
+            local list, seen = {}, {}
+            civ:CalculateOrderCentroidsScore(map)
+            for _, group in ipairs(civ.CentroidsScore) do
+                for _, hex in ipairs(group.ValidTilesBias) do
+                    local id = hex.Plot:GetIndex()
+                    if not seen[id] then
+                        seen[id] = true
+                        list[#list+1] = {Civ=civ, Spawn=hex, Score=civ:ComputeHexScoreCiv(hex), id=id}
+                    end
+                end
+            end
+            if #list == 0 then return nil end
+            table.sort(list, function(a,b)
+                if a.Score ~= b.Score then return a.Score > b.Score end
+                return a.id < b.id
+            end)
+            domains[#domains+1] = list
+        end
+    end
+    if #domains == 0 then return nil end
+    local remaining, blocked = 4096, {}
+    local function visit(depth, active)
+        if depth > #domains then return true end
+        local nextID
+        for i=1,#domains do
+            if not used[i] and (not nextID or #active[i] < #active[nextID]) then nextID=i end
+        end
+        used[nextID]=true
+        for _, choice in ipairs(active[nextID]) do
+            if remaining <= 0 then break end
+            remaining=remaining-1
+            local excluded=blocked[choice.id]
+            if not excluded then
+                excluded={[choice.id]=true}
+                local around=map:GetAllHexInRing(choice.Spawn,map.minimumDistanceMajorToMajorCivs)
+                for _,h in ipairs(around) do excluded[h.Plot:GetIndex()]=true end
+                blocked[choice.id]=excluded
+            end
+            local rest, feasible={},true
+            for i=1,#domains do
+                if not used[i] then
+                    local valid={}
+                    for _,other in ipairs(active[i]) do
+                        if not excluded[other.id] then valid[#valid+1]=other end
+                    end
+                    if #valid==0 then feasible=false; break end
+                    rest[i]=valid
+                end
+            end
+            if feasible then
+                picks[depth]=choice
+                if visit(depth+1,rest) then return true end
+            end
+        end
+        used[nextID]=nil
+        return false
+    end
+    if visit(1,domains) then return picks end
+end
+
 function BBM_AssignStartingPlots.Create(args)
     Game:SetProperty("CCB_RULES_PROTOTYPE_OK", false)
     Game:SetProperty("CCB_RULES_STATUS", "failed")
@@ -369,6 +436,15 @@ function BBM_AssignStartingPlots.Create(args)
             sortPlacementOrder()
             BBS_Success,maxMeanScoreIndex=choosePlacement()
             r.tryDry=false
+        end
+    end
+    if not BBS_Success and not isTeamer and BBM_HexMap.TeamerConfig == TeamerConfigStandard then
+        local plan = BBM_AssignStartingPlots.FindCompatibleStarts(BBM_Civilisations, BBM_HexMap)
+        if plan then
+            maxMeanScoreIndex = #BBM_HexMap.tempMajorSpawns + 1
+            BBM_HexMap.tempMajorSpawns[maxMeanScoreIndex] = plan
+            BBS_Success = true
+            print("[CCB_RULES] placement_search", #plan)
         end
     end
     if BBS_Success then

@@ -399,8 +399,19 @@ function SpawnBalancing:ApplyMinimalLandTiles(iMin, iMax)
                         if #listMountains > 1 then
                             listMountains = GetShuffledCopyOfTable(listMountains);
                         end
-                        local mountainHex = listMountains[1];
-                        if mountainHex ~= nil and self:TerraformHex(mountainHex, i, TerraformType[10], 0, false, false) then
+                        -- A ring may contain only protected peaks or volcanoes.
+                        -- Retry each candidate once, then leave this ring on no progress.
+                        local mountainHex
+                        for _, candidate in ipairs(listMountains) do
+                            if self:TerraformHex(candidate, i, TerraformType[10], 0, false, false) then
+                                mountainHex = candidate
+                                break
+                            end
+                        end
+                        if not mountainHex then
+                            _Debug("ApplyMinimalLandTiles - no convertible mountain", i)
+                            break
+                        else
                             _Debug("Mountain hex to terraform to hill : ", mountainHex:PrintXY())
                             local terraformedHex = self:TerraformRandomInRing(i, TerraformType[4], 0, false, false, false)
                             if terraformedHex ~= nil then

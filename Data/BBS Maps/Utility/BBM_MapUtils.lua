@@ -23,6 +23,16 @@ MapScripts.MAP_CONTINENTS_ISLANDS = "Continents_Islands.lua"
 MapScripts.MAP_SPLINTERED_FRACTAL = "Splintered_Fractal.lua"
 MapScripts.MAP_TERRA = "Terra.lua"
 MapScripts.MAP_PANGAEA_ULTIMA = "pangaea_ultima.lua"
+-- These scripts are imported by the map manifest and can be selected by
+-- external menu providers. Keep the default spacing for those entries.
+MapScripts.MAP_DW_ARCHIPELAGO = "DWArchipelago.lua"
+MapScripts.MAP_DW_CONTINENTS = "DWContinents.lua"
+MapScripts.MAP_DW_FRACTAL = "DWFractal.lua"
+MapScripts.MAP_DW_PANGAEA = "DWPangaea.lua"
+MapScripts.MAP_DW_SMALL_CONTINENTS = "DWSmallContinents.lua"
+MapScripts.MAP_DW_MIXED_LAND = "DWMixedLand.lua"
+MapScripts.MAP_DW_MIXED_ISLANDS = "DWMixedIslands.lua"
+MapScripts.MAP_PERFECTWORLD6 = "PerfectWorld6.lua"
 
 g_FEATURE_VOLCANO			    = GetGameInfoIndex("Features", "FEATURE_VOLCANO");
 g_FEATURE_VOLCANIC_SOIL			= GetGameInfoIndex("Features", "FEATURE_VOLCANIC_SOIL");

@@ -166,8 +166,8 @@ class MapWiring(unittest.TestCase):
 
     def test_spacing_and_wrap(self):
         lua = runtime()
-        self.assertEqual(set(lua.globals().MapScripts.values()), set(NORMAL))
-        for script, default in NORMAL.items():
+        self.assertEqual(set(lua.globals().MapScripts.values()), set(NORMAL) | EXTRA)
+        for script, default in {**NORMAL, **dict.fromkeys(EXTRA, 10)}.items():
             lua.globals().script = script
             for setting, expected in [(0, default), (8, 8), (None, default), ("0", default), ("8", 8)]:
                 lua.globals().setting = setting
@@ -181,7 +181,7 @@ class MapWiring(unittest.TestCase):
             with self.subTest(script=script):
                 lua = runtime()
                 lua.globals().script = script
-                lua.globals().normal = script in NORMAL
+                lua.globals().normal = script in NORMAL or script in EXTRA
                 lua.globals().setting = 10
                 lua.globals().spacing = 9 if "island" in script.lower() else 10
                 source = (MAPS / script.lower()).read_text("utf-8-sig")
@@ -189,6 +189,75 @@ class MapWiring(unittest.TestCase):
                 self.assertIsNotNone(wrapper)
                 lua.execute(wrapper[0], name=script)
                 lua.execute(FALLBACK)
+
+    def test_external_map_keeps_firaxis_fallback(self):
+        lua = runtime()
+        lua.globals().script = "other.lua"
+        lua.globals().normal = False
+        lua.globals().setting = lua.globals().spacing = 10
+        lua.execute("function BBS_Assign(args) BBM_AssignStartingPlots.Create(args) end")
+        lua.execute(FALLBACK)
+
+    def test_ffa_search_keeps_distance_and_backtracks_without_writing(self):
+        lua = runtime()
+        lua.execute("""
+        local function hex(id)
+            return {Plot={GetIndex=function() return id end}}
+        end
+        local function civ(i, candidateIds)
+            local tiles={}
+            for _,id in ipairs(candidateIds) do tiles[#tiles+1]=hex(id) end
+            return {CCBPlayerID=i,CivilizationLeader="TEST",
+                    CalculateOrderCentroidsScore=function(c)
+                        c.CentroidsScore={{ValidTilesBias=tiles}}
+                    end,
+                    ComputeHexScoreCiv=function(c,h) return 100 end}
+        end
+        local map={minimumDistanceMajorToMajorCivs=3}
+        function map:GetAllHexInRing(h,r)
+            assert(r==3)
+            local around={}
+            for i=-r,r do around[#around+1]=hex(h.Plot:GetIndex()+i) end
+            return around
+        end
+        local solve=BBM_AssignStartingPlots.FindCompatibleStarts
+        for _,ids in ipairs({{10,20},{20,10}}) do
+            local a,b=civ(0,ids),civ(1,{11,13})
+            local picks=assert(solve({a,b},map))
+            assert(picks[1].id==20 and picks[2].id==11)
+            assert(not a.StartingHex and not b.StartingHex)
+        end
+        assert(not solve({civ(0,{10}),civ(1,{13})},map))
+        assert(not solve({civ(0,{}),civ(1,{13})},map))
+        """)
+
+    def test_mountain_rescue_makes_progress_or_exits(self):
+        lua = runtime()
+        lua.execute((UTILITY / "BBM_SpawnBalancing.lua").read_text("utf-8-sig"))
+        lua.execute("""
+        function GetShuffledCopyOfTable(list) return list end
+        for _,possible in ipairs({false,true}) do
+            local calls,attempts,bonus=0,0,0
+            local r={STANDARD_YIELD_TILES={1,2,3},HIGH_YIELD_TILES={},HIGH_EXTRA_YIELDS={},
+                     EMPTY_TILES={},LOW_YIELD_TILES={},MOUNTAINS={{},{PrintXY=function() return "p" end}}}
+            local s={RingTables={[3]=r},MaxRing=6}
+            function s:PlaceRelocatedHexOnRing() end
+            function s:Find22TilesInRing() return {} end
+            function s:TerraformRandomInRing()
+                if attempts>0 then bonus=bonus+1;return {} end
+            end
+            function s:RelocateRandomHexToNextRing()
+                calls=calls+1
+                assert(calls==1,"unbounded relocation loop")
+            end
+            function s:TerraformHex(p)
+                attempts=attempts+1
+                return possible and p==r.MOUNTAINS[2]
+            end
+            SpawnBalancing.ApplyMinimalLandTiles(s,3,3)
+            assert(calls==1 and attempts==2 and bonus==(possible and 1 or 0))
+        end
+        """)
 
     def test_stressed_archipelago(self):
         source = (MAPS / "archipelago_xp2.lua").read_text("utf-8-sig")
