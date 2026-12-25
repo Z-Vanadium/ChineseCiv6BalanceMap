@@ -4,7 +4,7 @@ import sys,sqlite3,shutil,json,hashlib,xml.etree.ElementTree as ET
 here=Path(__file__).resolve().parent
 base=here.parents[2]
 sys.path.insert(0,str(base/'Civ6LowLoad'))
-import twins, os, argparse
+import twins, os, argparse, time
 from compare_sync_logs import differences,parse_audit
 qa='bbb41843-ef82-463f-81cd-5209e4fb40a1'
 leaders=['LEADER_MANSA_MUSA','LEADER_MER_MANNERHEIM','LEADER_AMBIORIX','LEADER_TRAJAN']
@@ -130,13 +130,15 @@ def verify(root):
     receipt=json.loads((root/'sync.json').read_text('utf8'))
     case=json.loads((root/'case.json').read_text('utf8'))
     assert receipt['synchronized'] and receipt['lua_errors']==[0,0] and receipt['research_traffic']
-    assert receipt['leaders']==case['leaders'] and case.get('pack',qa) in receipt['active']
+    seats=case.get('layout',{}).get('seats',(0,1))
+    assert receipt['leaders']==[case['leaders'][slot] for slot in seats] and case.get('pack',qa) in receipt['active']
     audits=[]
     for side in 'AB':
         log=(root/side/'Lua.log').read_text('utf8',errors='replace').splitlines()
         audit=parse_audit(log)
         audits.append(audit)
-        assert audit.order==(0,1) and audit.seeds==str(case['seed'])+':'+str(case['seed']-1)
+        order=tuple(case.get('layout',{}).get('order',(0,1)))
+        assert audit.order==order and audit.seeds==str(case['seed'])+':'+str(case['seed']-1)
         profiles=[line.split('[CCB_PROFILE]')[1].strip().split() for line in log if '[CCB_PROFILE]' in line]
         for slot,leader in enumerate(case['leaders']):
             if case.get('pack'): continue
@@ -167,9 +169,38 @@ def fixture(script,seed,map_script,size,band,spacing):
         anchor, f'    MapConfiguration.SetValue("resources", {band})\n'
                 f'    MapConfiguration.SetValue("BBMMinDistance", {spacing})\n'+anchor)
 
-def run(seed,pair,map_script,size,band,spacing):
+def run_when_available(opts, wait):
+    if not wait:
+        return twins.run(opts)
+    from agent_check import local_state
+    lease=twins.ll.leases
+    deadline=time.monotonic()+wait
+    last=None
+    while time.monotonic()<deadline:
+        state=local_state(lease.status(),lease.LOCAL)
+        if state not in ('clear','occupied'):
+            raise RuntimeError('Local test slot is '+state)
+        available,commit=twins.twin_guard.memory()
+        if state=='clear' and available>=7400 and commit>=18900:
+            try:
+                return twins.run(opts)
+            except lease.Busy as exc:
+                if exc.reason not in ('occupied','game-running') or opts.run_root.exists():
+                    raise
+                state=exc.reason
+        if state!=last:
+            print('Waiting for a local test slot:',state,'RAM',available,'MiB; commit',commit,'MiB',flush=True)
+            last=state
+        time.sleep(min(1,max(0,deadline-time.monotonic())))
+    raise TimeoutError('No free background test slot within the requested wait')
+
+
+def run(seed,pair,map_script,size,band,spacing,layout=None,wait=0):
     def configure(script,group):
-        return setup(fixture(script,seed,map_script,size,band,spacing),group)
+        script=fixture(script,seed,map_script,size,band,spacing)
+        if layout and 'local requested={"' in script:
+            script=layout.configure(script)
+        return setup(script,group)
     twins.Seat=ProfileSeat
     twins.enable_selected=stage
     twins.twin_guard.limit_resident=resident_limit
@@ -178,6 +209,11 @@ def run(seed,pair,map_script,size,band,spacing):
     for guid in [*ids.values(),beta,qa]:args+=['--mod',guid]
     if pack:args+=['--lan-scenario',str(here/'lan_map_turns')]
     opts=twins.parse(args)
+    opts.guard_carousel=True
+    if layout:
+        opts.human_slots=layout.seats
+        opts.lobby_fixture=layout.lobby
+        opts.core_bytes=layout.core()
     case=dict(seed=seed,game_seed=seed-1,leaders=pair,script=map_script,size=size,band=band,spacing=spacing,
         sql=hashlib.sha256(profile_sql()).hexdigest(),minimum=resource_minimum,
         compensation=hashlib.sha256((proj/'Data/BBS Maps/Utility/CCB_RegionalCompensation.lua').read_bytes()).hexdigest())
@@ -185,15 +221,22 @@ def run(seed,pair,map_script,size,band,spacing):
         case['pack']=qa
         case['advance']=2
         from ccb_seed_report import expected_profiles
-        case['profiles']=expected_profiles(profile_sql(),pair)
-    rc=twins.run(opts)
+        if layout:
+            from ccb_lan_layout import ROSTER
+            case['layout']=layout.evidence()
+            case['leaders']=list(ROSTER)
+        case['profiles']=expected_profiles(profile_sql(),case['leaders'])
+    rc=run_when_available(opts,wait)
     root=opts.run_root
     if root.exists():(root/'case.json').write_text(json.dumps(case,indent=2),'utf8')
     return rc or verify(root)
 
 if __name__=='__main__':
+    from ccb_lan_layout import LAYOUTS
     parser=argparse.ArgumentParser()
     parser.add_argument('--verify',type=Path)
+    parser.add_argument('--wait',type=int,default=0,metavar='SECONDS',help='wait for the local slot and RAM without creating a run')
+    parser.add_argument('--layout',choices=tuple(LAYOUTS),help="four major seats, two real clients and two AI")
     parser.add_argument('--pack',type=Path,help='trusted local external profile pack')
     parser.add_argument('--cache-run',type=Path)
     parser.add_argument('--seeds',nargs='+',type=int)
@@ -204,6 +247,8 @@ if __name__=='__main__':
     parser.add_argument('--minimum',type=int,default=1,choices=range(1,7),help="private resource stress test")
     parser.add_argument('--pair',choices=['cold','reverse','other','matrix'],default='cold')
     a=parser.parse_args()
+    if not 0<=a.wait<=3600:
+        parser.error('--wait must be between 0 and 3600 seconds')
     resource_minimum=a.minimum
     if a.pack:
         pack=a.pack.resolve()
@@ -219,11 +264,14 @@ if __name__=='__main__':
     if a.verify:sys.exit(verify(a.verify))
     if not a.seeds:parser.error('--seeds or --verify required')
     pairs={'cold':leaders[:2],'reverse':leaders[1::-1],'other':leaders[2:]}
+    layout=LAYOUTS.get(a.layout)
+    if layout and (not a.pack or a.size in ('DUEL','TINY') or (layout.team_axis and a.map not in ('Continents.lua','Pangaea.lua','InlandSea.lua'))):
+        parser.error('--layout requires a full profile pack and Small or Standard; team-axis placement requires a supported map')
     result=0
     for j,seed in enumerate(a.seeds):
-        pair=pairs[a.pair if a.pair!='matrix' else ('cold','other','reverse')[j%3]]
+        pair=layout.leaders if layout else pairs[a.pair if a.pair!='matrix' else ('cold','other','reverse')[j%3]]
         if not 2<=seed<=2147483647:parser.error('seed outside range')
-        rc=run(seed,pair,a.map,a.size,a.band,a.spacing)
+        rc=run(seed,pair,a.map,a.size,a.band,a.spacing,layout,a.wait)
         if rc>1:sys.exit(rc)
         result=max(rc,result)
     sys.exit(result)

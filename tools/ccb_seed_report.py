@@ -4,6 +4,7 @@ import csv
 import json
 import hashlib
 import math
+from itertools import combinations
 from pathlib import Path
 from compare_sync_logs import differences, parse_audit
 
@@ -101,8 +102,12 @@ def read_case(root):
     sync=json.loads((root/'sync.json').read_text('utf8'))
     if not sync['synchronized'] or any(sync['lua_errors']) or not sync.get('research_traffic'):
         raise ValueError('incomplete gameplay evidence')
-    if case['leaders']!=sync['leaders']:
-        raise ValueError('unexpected roster')
+    layout=case.get('layout')
+    human_slots=layout['seats'] if layout else (0,1)
+    if layout and not case.get('advance'):
+        raise ValueError('seat layouts require in-game turn receipts')
+    if [case['leaders'][slot] for slot in human_slots]!=sync['leaders']:
+        raise ValueError('unexpected human roster')
     required=REQUIRED
     if case.get('pack'):
         required=REQUIRED.difference({'bbb41843-ef82-463f-81cd-5209e4fb40a1'})|{case['pack']}
@@ -110,36 +115,78 @@ def read_case(root):
         raise ValueError('incomplete CCB or QA package set')
     audits=[]
     profile_sets=[]
-    for side in 'AB':
+    for side,seat in zip('AB',human_slots):
         database=(root/side/'Database.log').read_text('utf8',errors='replace')
         if '[Gameplay] ERROR:' in database or '[Gameplay]: Passed Validation.' not in database:
             raise ValueError(f'{side} gameplay database not validated')
         lines=(root/side/'Lua.log').read_text('utf8',errors='replace').splitlines()
         audits.append(parse_audit(lines))
         profile_sets.append([line.split('[CCB_PROFILE]')[-1].split() for line in lines if '[CCB_PROFILE]' in line])
+        if layout:
+            room=json.loads((root/'lan.json').read_text('utf8'))
+            if room.get('human_slots')!=human_slots:
+                raise ValueError('lobby plan reports other human slots')
+            tag="LLQA|LAN|"+sync['room']+"|LAYOUT|"
+            expected="|".join((str(seat),",".join(map(str,layout['teams'])),"v1",
+                str(human_slots[0]),str(case['seed'])+':'+str(case['game_seed']),
+                ",".join(map(str,layout['order']))))
+            seen=[line.split(tag,1)[1].strip() for line in lines if tag in line]
+            if seen!=[expected]:
+                raise ValueError(f"{side} did not confirm the actual native lobby layout")
+            if side=="A":
+                events=[line.split(f"LLQA|LAN|{sync['room']}|",1)[1].strip() for line in lines
+                        if f"LLQA|LAN|{sync['room']}|" in line]
+                slot_event=f"HOST_SLOT|{seat}"
+                if events.count(slot_event)!=1:
+                    raise ValueError("missing native host seat readback")
+                if seat and events[:events.index(slot_event)].count(f"HOST_SWAP|0|{seat}")!=1:
+                    raise ValueError("missing native host slot change")
     a,b=audits
     diff=list(differences(a,b))
     if diff or profile_sets[0]!=profile_sets[1]:
         raise ValueError(f'clients differ: {diff[:2]}')
     if a.seeds!=str(case['seed'])+':'+str(case['game_seed']) or a.map_script.lower()!=case['script'].lower():
         raise ValueError('unexpected game or map seed/script')
-    if a.order!=(0,1) or len(profile_sets[0])!=2:
+    order=tuple(layout['order']) if layout else (0,1)
+    slots=range(len(case['leaders']))
+    if a.order!=order or len(profile_sets[0])!=len(slots) or {i for kind,i in a.starts if kind=='major'}!=set(slots):
         raise ValueError('unexpected seat order or missing profile evidence')
     if case.get("advance"):
         first=sync["turn"]
-        expected_turns=[f"{t},{a.starts['major',0]},{a.starts['major',1]}" for t in range(first,first+case['advance']+1)]
+        start_list=','.join(str(a.starts['major',i]) for i in slots)
+        suffix=""
+        if layout:
+            project_parts=sync["project"].split(";")
+            if len(project_parts)!=4:
+                raise ValueError("missing native team, axis or landmass receipt")
+            areas=tuple(map(int,project_parts[3].split(",")))
+            if len(areas)!=len(slots) or any(area<0 for area in areas):
+                raise ValueError("invalid native starting landmass")
+            suffix=";"+','.join(map(str,layout['teams']))+";"+str(layout['team_axis'])+";"+','.join(map(str,areas))
+            if layout["team_axis"]==1:
+                east=[a.starts["major",slot]%a.width >= a.width/2 for slot in slots]
+                for left,right in combinations(slots,2):
+                    same_team=layout["teams"][left]==layout["teams"][right]
+                    if same_team != (east[left]==east[right]):
+                        raise ValueError("team starts do not match the east/west split")
+                    if (same_team and a.map_script.lower()=="continents.lua"
+                            and areas[left]!=areas[right]):
+                        raise ValueError("allies started on different landmasses")
+        expected_turns=[f"{t},{start_list}{suffix}" for t in range(first,first+case['advance']+1)]
         if sync.get("project")!=expected_turns[-1]:raise ValueError("peer turn proof missing")
-        for i,side in enumerate("AB"):
+        for seat,side in zip(human_slots,"AB"):
             text=(root/side/"Lua.log").read_text("utf8",errors="replace")
             receipts=[s.split("[CCB_LAN_TURN]")[1].split() for s in text.splitlines() if "[CCB_LAN_TURN]" in s]
-            if receipts!=[[str(i),r] for r in expected_turns]:raise ValueError("advance or starting plot mismatch")
+            if receipts!=[[str(seat),r] for r in expected_turns]:raise ValueError("advance or starting plot mismatch")
     final,=[r for r in a.rules if r[0]=='final']
     info=dict(zip(final[2::2],final[3::2]))
     band=int(info['richness'])
     if band not in (1,2,3) or band!=case.get('band',2):
         raise ValueError('wrong richness')
     spacing=case.get('spacing',0)
-    if spacing and (distance(a)<spacing or not any('BBMDistance = ' in l and l.split()[-1]==str(spacing) for l in lines)):
+    closest=min(plot_distance(a,a.starts['major',x],a.starts['major',y])
+                for x,y in combinations(slots,2))
+    if spacing and (closest<spacing or not any('BBMDistance = ' in l and l.split()[-1]==str(spacing) for l in lines)):
         raise ValueError('spacing was not applied')
     distinct,topology=inspect_changes(a,band)
     overlap=sum(int(row[3]) for row in a.rules if row[0]=='overlap')
@@ -161,6 +208,10 @@ def read_case(root):
             expected=case['profiles'][leader]
             relaxed={r[3] for r in a.rules if r[:2]==('resource_relaxation',str(slot))}
             valid=check_profile(prof,expected,[list(r[2:]) for r in bound],relaxed)
+            if layout:
+                rules=[r for r in a.rules if r[:2]==('condition',str(slot))]
+                valid=valid and len(rules)==expected['conditions'] and all(
+                    r[-1]=='true' and (r[-3]!='T1' or r[-2]=='true') for r in rules)
             kind=''.join(str(int(int(n)>0)) for n in prof[3:5])
             resource=','.join(r[2] for r in bound)
             minimum=','.join(r[5] for r in bound)
@@ -197,8 +248,11 @@ def read_case(root):
                 **fields,edits=who[10],budget=who[12],status=a.outcome[0],plots=a.width*a.height,
                 map_script=a.map_script,width=a.width,height=a.height,band=band,spacing=spacing,
                 overlap=overlap,distinct_plots=distinct,topology_edits=topology,contacts=info['climate_contacts'],
-                distance=distance(a),attempts=attempts,failed_attempts=failed,relaxation=who[8],
-                base_budget=who[14],extra_used=who[16],fallback=fallback))
+                distance=closest,attempts=attempts,failed_attempts=failed,relaxation=who[8],
+                base_budget=who[14],extra_used=who[16],fallback=fallback,
+                layout=layout['name'] if layout else 'duel', host=human_slots[0],
+                team=layout['teams'][slot] if layout else '', area=areas[slot] if layout else '',
+                city_states=sum(kind=='minor' and pos>=0 for (kind,_),pos in a.starts.items())))
     return rows
 
 if __name__=='__main__':
