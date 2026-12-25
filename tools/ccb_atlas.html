@@ -1,0 +1,92 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CCB · 八人地图对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b171e;color:#ecf2eb;font:15px/1.65 "Microsoft YaHei",sans-serif}main{max-width:1700px;margin:auto;padding:26px 3vw}header,.row,nav,.legend{display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+h1{font-size:28px;margin:0}h2{font-size:18px;margin:0}small,.sub,footer{color:#a5bec7;font-size:13px}b,em{color:#a8e4cd;font-style:normal}
+select,button{background:#203541;border:1px solid #405a67;color:white;border-radius:7px;padding:8px 13px;font:inherit;cursor:pointer}button:hover{background:#356457}nav{margin:18px 0;justify-content:flex-start}
+label{cursor:pointer}input{accent-color:#77d6b1}.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}.card{background:#142631;border:1px solid #304650;border-radius:12px;padding:14px;min-width:0}
+canvas{width:100%;display:block;margin:10px 0;border-radius:4px}#metrics{padding:10px 0 18px;color:#cedad9}#metrics b{font-size:21px;margin:0 5px}.legend{justify-content:flex-start;margin:14px 0;gap:14px;color:#c5d8de;font-size:13px}
+i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}.bad{color:#ffac8b}.warn{color:#f2ce8a}
+table{width:100%;border-collapse:collapse;text-align:left;font-variant-numeric:tabular-nums}td,th{padding:6px 12px;border-bottom:1px solid #294451}th{color:#b0c2cc;font-weight:400}footer{padding-top:16px}.scroll{overflow:auto}#message{margin:9px 0 12px}#note{min-height:24px}#detail{background:#142631}#meta{letter-spacing:1px;color:#8aded2}
+@media(max-width:980px){.pair{grid-template-columns:1fr}td,th{white-space:nowrap}main{padding:14px}}
+</style><main><header><div><div id="meta">CCB MAPS　 /　离线验收</div><h1>八人地图 · 新旧版对照</h1></div><div class="sub" id="info"></div></header>
+<nav><select id="map" aria-label="地图"></select><select id="seed" aria-label="种子"></select>
+<button id="prev">上一张</button><button id="next">下一张</button><button id="fail">下一处异常</button>
+<label><input id="marks" type="checkbox" checked>出生点</label>
+<label><input id="res" type="checkbox">资源</label>
+<label><input id="diff" type="checkbox">高亮不同格</label></nav>
+<div id="metrics" class="row"></div>
+<div class="pair"><div class="card"><div class="row"><h2>旧版　工坊 CCB</h2><span id="la"></span></div><canvas id="left"></canvas><div class="sub" id="ba"></div></div>
+<div class="card"><div class="row"><h2>新版　领袖绑定与六环补偿</h2><span id="lb"></span></div><canvas id="right"></canvas><div class="sub" id="bb"></div></div></div>
+<div class="legend" id="legend"></div><div class="sub" id="note">将鼠标移到地图上，对照同一坐标的地形与资源。</div>
+<div id="message"></div><div class="scroll"><table id="detail"></table></div>
+<footer>两侧使用同一地图脚本、种子与八席配置。随机图为 84 × 54，标准富饶，默认间距。玩家标号从 1 开始。脚本可能消耗不同的随机数，同种子仍可能改变地形、资源和选址。差异格按地形、地貌、资源类型及河流边界的并集计算。下表的前后指右侧同一局六环补偿前后，粮锤按可达陆地平均。<br>
+固定图直接读取原始地图，真实位置版按地图和配置库的预设坐标抽取八位领袖。固定图与原版镜像均不进入 CCB 六环流程。附带脚本由离线工具直接调用，未增加大厅入口。旧版卡住时不展示半成品。种子 1405、1410、1411 是主样本，其余为补测。所有数据均为离线模拟。</footer></main>
+<script>
+const rows=/* GRID_DATA */[], el=id=>document.getElementById(id), names=[...new Set(rows.map(p=>p.name))];
+const palette=['#96bc65','#d2bd71','#edc583','#a6a994','#eff2e9','#3982a0','#194969'],tn=['草原','平原','沙漠','冻土','雪地','海岸','深海'];
+const leaders=['马里 · 曼萨·穆萨','芬兰 · 曼纳海姆','高卢 · 安比奥里克斯','罗马 · 图拉真','埃塞俄比亚 · 孟尼利克','日本 · 北条时宗','挪威 · 瓦兰吉','美国 · 林肯'];
+const group=t=>t>=15?t-10:Math.floor(t/3),paint=t=>palette[group(t)];
+const terrain=t=>tn[group(t)]+(t<15?['','丘陵','山脉'][t%3]:'');
+const state={target:'达到目标',within_tolerance:'保底通过',failed:'未达标',error:'生成中止',generated:'八席已生成',fixed:'固定图对照'};
+const bad=p=>['error','failed'].includes(p.new)||p.old==='error';
+let pos=0, grids=[],layout;
+for(const n of names){const p=rows.find(q=>q.name===n);el('map').add(new Option(p.group+'　'+p.title,n))}
+el('legend').innerHTML=tn.map((t,i)=>'<span><i style="background:'+palette[i]+'"></i>'+t+'</span>').join('')+'　▲ 山脉　• 森林 / 雨林　◇ 资源　<span style="color:#ff9685">■ 差异格</span>';
+el('info').textContent=names.length+' 种地图　/　'+rows.length+' 组对照　/　每组 8 席';
+const differs=i=>grids.every(Boolean)&&[0,1,2,3].some(k=>grids[0][4*i+k]!==grids[1][4*i+k]);
+function draw(id,g,side){
+ let cv=el(id),c=cv.getContext('2d'),{w,h}=layout;
+ const k=16,H=14; cv.width=w*k+16; cv.height=h*H+14;
+ c.fillStyle='#102331';c.fillRect(0,0,cv.width,cv.height);
+ if(!g){c.fillStyle='#ffc7a0';c.textAlign='center';c.font='bold 30px Microsoft YaHei';c.fillText('未生成完整八人图',cv.width/2,cv.height/2);return}
+ let data=grids[side],xy=i=>[(i%w+.5+(Math.floor(i/w)%2)*.5)*k,(h-Math.floor(i/w)-.5)*H+6];
+ for(let i=0;i<w*h;i++){
+  let [x,y]=xy(i),t=data[4*i],f=data[4*i+1]-1,r=data[4*i+2],river=data[4*i+3],changed=el('diff').checked&&differs(i);
+  c.fillStyle=changed?'#ff8f7f':f===1?'#afdae2':paint(t);c.beginPath();c.moveTo(x,y-10);c.lineTo(x+8.5,y-5);c.lineTo(x+8.5,y+5);c.lineTo(x,y+10);c.lineTo(x-8.5,y+5);c.lineTo(x-8.5,y-5);c.closePath();c.fill();
+  if(t<15&&t%3===2){c.fillStyle='#66594c';c.beginPath();c.moveTo(x-7,y+5);c.lineTo(x,y-7);c.lineTo(x+7,y+5);c.fill()}
+  else if(t<15&&t%3===1){c.fillStyle='rgba(77,54,25,.26)';c.fillRect(x-5,y+2,10,3)}
+  if(f===3||f===2){c.fillStyle=f===3?'#42694a':'#29654d';c.beginPath();c.arc(x-1,y-1,4,0,Math.PI*2);c.fill()}
+  if(river){c.fillStyle='#4a92be';c.fillRect(x-4,y+4,7,2)}
+  if(r&&el('res').checked){c.fillStyle='#ffe89b';c.strokeStyle='#533d23';c.lineWidth=1.5;c.beginPath();c.moveTo(x-5,y);c.lineTo(x,y-5);c.lineTo(x+5,y);c.lineTo(x,y+5);c.closePath();c.fill();c.stroke()}
+ }
+ if(el('marks').checked)g.starts.forEach((i,j)=>{
+  let [x,y]=xy(i);x=Math.max(21,Math.min(cv.width-21,x));y=Math.max(21,Math.min(cv.height-21,y));
+  c.fillStyle='#0e202b';c.strokeStyle=side?'#b6f6cf':'#fff0cc';c.lineWidth=3.5;c.beginPath();c.arc(x,y,18,0,Math.PI*2);c.fill();c.stroke();
+  c.fillStyle='white';c.font='bold 24px Arial';c.textAlign='center';c.textBaseline='middle';c.fillText(j+1,x,y+1)
+ })
+}
+function show(i){
+ pos=(i+rows.length)%rows.length;const p=rows[pos];layout=p.a||p.b||{w:84,h:54};
+ el('map').value=p.name;el('seed').replaceChildren();
+ rows.forEach((q,j)=>{if(q.name===p.name)el('seed').add(new Option((bad(q)?'! ':'')+'种子 '+q.seed,j))});el('seed').value=pos;
+ grids=[p.a,p.b].map(g=>g&&Uint8Array.from(atob(g.grid),v=>v.charCodeAt(0)));
+ draw('left',p.a,0);draw('right',p.b,1);
+ for(const key of ['a','b']){
+  const g=p[key],st=key==='a'?p.old:p.new;
+  el('l'+key).innerHTML='<span class="'+(['failed','error'].includes(st)?'bad':'')+'">'+state[st]+'</span>';
+  el('b'+key).textContent=g?g.w+' × '+g.h+'　陆地 '+(100*g.land/g.w/g.h).toFixed(1)+'%　资源 '+g.res+' 格　城邦 '+g.minors+' 座':(key==='a'?p.oldError:p.newError)
+ }
+ el('metrics').innerHTML=[['水陆互换',p.water,'格'],['四层差异',p.diff,'格'],['出生点变动',p.moved,' / 8'],['新版补偿',p.changes,'次'],['新版未过线区域',p.audit?p.before_below+' → '+p.below:null,' / 16']].map(([t,v,u])=>'<div>'+t+'<b>'+(v==null?'—':v)+'</b>'+(v==null?'':u)+'</div>').join('');
+ el('message').textContent=p.new==='failed'?'本局未通过，保留失败现场。'+(p.fallback?'常规选址失败后回退。':''):(p.search?'常规选址耗尽，重新组合合法出生点后通过。':p.audit?'新版逐席补偿　·　每格平均粮 / 锤':'该图走原版路径，未执行 CCB 六环补偿。');
+ if(p.new==='failed'&&p.empty?.length)el('message').textContent+=' 最后一轮没有合格候选格的席位为 '+p.empty.join('、')+'。';
+ if(p.old==='error')el('message').textContent+=' 左图因旧版生成中止而留空，本局不计算新旧差异。';
+ el('message').className=bad(p)?'bad':'';
+ const fmt=(z,d)=>z.slice(d,d+2).map(x=>x.toFixed(2)).join(' / ');
+ el('detail').innerHTML=p.audit?'<tr><th>席位与领袖</th><th>1–3 环　补前 → 补后</th><th>4–6 环　补前 → 补后</th><th>预算用量</th><th>结论</th></tr>'+p.audit.map((a,j)=>'<tr><td>'+(j+1)+'　'+leaders[j]+'</td>'+a.zones.map(z=>'<td>'+fmt(z,0)+'　→　<b>'+fmt(z,2)+'</b></td>').join('')+'<td>'+a.cost+'</td><td>'+(a.unmet?'<span class="bad">'+(a.unmet.includes('terrain')?'绑定未满足':'粮锤未达标')+'</span>':'通过')+'</td></tr>').join(''):p.leaders?p.leaders.map((v,j)=>'<tr><td>'+(j+1)+'</td><td>'+v+'</td></tr>').join(''):'';
+ el('note').textContent=p.name+'　/　'+p.seed+'　·　鼠标移至地图，核对同一坐标。'
+}
+for(const id of ['left','right'])el(id).onmousemove=e=>{
+ const r=e.target.getBoundingClientRect(),{w,h}=layout,y=h-1-Math.floor(((e.clientY-r.top)*e.target.height/r.height-6)/14),x=Math.floor((e.clientX-r.left)*e.target.width/r.width/16-(y%2)/2);
+ if(x<0||y<0||x>=w||y>=h)return;
+ const i=y*w+x;el('note').textContent='('+x+', '+y+')　'+grids.map((g,k)=>(k?'新　':'旧　')+(g?terrain(g[4*i])+'　地貌 '+(g[4*i+1]?g[4*i+1]-1:'无')+'　资源 '+(g[4*i+2]?g[4*i+2]-1:'无'):'无完整图')).join('　　 ')+(differs(i)?'　　此格有差异':'')
+};
+el('map').onchange=()=>{
+ const name=el('map').value, first=rows.findIndex(r=>r.name===name&&!bad(r));
+ show(first<0?rows.findIndex(r=>r.name===name):first)
+};
+el('seed').onchange=()=>show(+el('seed').value);
+el('next').onclick=()=>show(pos+1);el('prev').onclick=()=>show(pos-1);
+el('fail').onclick=()=>{for(let i=1;i<=rows.length;i++)if(bad(rows[(pos+i)%rows.length]))return show(pos+i)};
+for(const id of ['marks','res','diff'])el(id).onchange=()=>show(pos);
+show(Math.max(0,rows.findIndex(r=>r.name==='Continents'&&!bad(r))));
+</script></html>
